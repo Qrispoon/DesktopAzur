@@ -1,0 +1,319 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>DesktopAzur · 港区中心</title>
+  <link rel="stylesheet" href="./hub.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <!-- 左侧海军蓝舰桥导航栏 -->
+    <aside class="sidebar">
+      <div class="brand">
+        <div class="brand-title">⚓ 港区中心</div>
+        <div class="brand-sub">AZUR LANE DESKTOP</div>
+      </div>
+      <nav class="nav">
+        <button class="nav-btn active" data-tab="dock">⚓ 船坞</button>
+        <button class="nav-btn" data-tab="secretary">🌟 秘书舰</button>
+        <button class="nav-btn" data-tab="supply">🛍️ 换装商城</button>
+        <button class="nav-btn" data-tab="settings">⚙️ 设置</button>
+      </nav>
+      <div class="sidebar-footer">
+        <div>老板键 <kbd>Ctrl+Shift+H</kbd></div>
+        <div>缩放 <kbd>Ctrl+滚轮</kbd></div>
+        <div>双击桌宠 陪聊</div>
+        <div>Shift+拖拽 平移</div>
+      </div>
+    </aside>
+
+    <!-- 右侧主内容区 -->
+    <main class="main">
+      <!-- 1. 船坞（仿原版船坞 + 多维筛选） -->
+      <section class="tab-view active" id="tab-dock">
+        <header class="view-header az-header">
+          <div class="az-title-group">
+            <h1>⚓ 船坞</h1>
+            <span class="az-count" id="dock-count">0 舰</span>
+          </div>
+          <div class="header-actions">
+            <input id="local-ship-name" class="input-sm" type="text" placeholder="导入归属名" />
+            <button id="btn-dock-refresh" class="btn-secondary" title="一键扫描并补全更新后未下载的 Q 版动态骨骼、封面与元数据">🔄 刷新资源</button>
+            <button id="btn-import-local" class="btn-secondary">📁 导入本地</button>
+          </div>
+        </header>
+
+        <div class="az-filter-panel">
+          <div class="az-filter-row">
+            <div class="az-filter-bar" id="dock-filter-bar">
+              <button class="filter-chip active" data-filter="all">全部</button>
+              <button class="filter-chip" data-filter="live2d">Live2D</button>
+              <button class="filter-chip" data-filter="spine">Spine</button>
+              <button class="filter-chip" data-filter="static">原画</button>
+            </div>
+            <input id="dock-search" class="input-search" type="text" placeholder="搜索舰娘名..." />
+          </div>
+          <div class="az-filter-row">
+            <select id="dock-faction" class="filter-select">
+              <option value="all">阵营：全部</option>
+              <option value="白鹰">白鹰</option>
+              <option value="皇家">皇家</option>
+              <option value="重樱">重樱</option>
+              <option value="铁血">铁血</option>
+              <option value="东煌">东煌</option>
+              <option value="撒丁">撒丁</option>
+              <option value="北方联合">北方联合</option>
+              <option value="自由鸢尾">自由鸢尾</option>
+              <option value="维希教廷">维希教廷</option>
+              <option value="META">META</option>
+              <option value="其他">其他</option>
+            </select>
+            <select id="dock-shiptype" class="filter-select">
+              <option value="all">舰种：全部</option>
+              <option value="驱逐">驱逐 (DD)</option>
+              <option value="轻巡">轻巡 (CL)</option>
+              <option value="重巡">重巡 (CA)</option>
+              <option value="战列">战列 (BB)</option>
+              <option value="航母">航母 (CV)</option>
+              <option value="潜艇">潜艇 (SS)</option>
+              <option value="其他">其他</option>
+            </select>
+            <select id="dock-rarity" class="filter-select">
+              <option value="all">稀有度：全部</option>
+              <option value="UR">海上传奇 (UR)</option>
+              <option value="SSR">超稀有 (SSR)</option>
+              <option value="SR">精锐 (SR)</option>
+              <option value="R">稀有 (R)</option>
+              <option value="N">普通 (N)</option>
+            </select>
+            <select id="dock-sort" class="filter-select">
+              <option value="rarity">排序：稀有度</option>
+              <option value="type">排序：形态优先</option>
+              <option value="name">排序：名称</option>
+            </select>
+            <button id="dock-reset-filter" class="btn-secondary">重置</button>
+          </div>
+        </div>
+
+        <div class="dock-layout">
+          <div class="dock-grid-col">
+            <div id="dock-ship-grid" class="ship-grid"></div>
+            <div id="dock-pagination" class="pagination-bar hidden"></div>
+          </div>
+          <div id="dock-skin-drawer" class="skin-drawer">
+            <div class="drawer-empty">选择舰娘查看换装</div>
+          </div>
+        </div>
+      </section>
+
+      <!-- 2. 秘书舰 -->
+      <section class="tab-view" id="tab-secretary">
+        <header class="view-header az-header">
+          <div class="az-title-group">
+            <h1>🌟 秘书舰</h1>
+            <span class="az-count">固定 5 槽位 · 可拖拽排序</span>
+          </div>
+          <div class="header-actions">
+            <button id="btn-roll-pool" class="btn-secondary">🎲 从候选池随机 5 位</button>
+            <button id="btn-next-sec" class="btn-primary">🔄 切换秘书舰</button>
+          </div>
+        </header>
+
+        <div id="secretary-slots" class="slot-grid"></div>
+
+        <div class="card">
+          <div class="pool-head">
+            <h3>🎲 随机秘书舰候选池 <span id="pool-count" class="az-count">0 已选</span></h3>
+            <div class="header-actions">
+              <button id="btn-pool-all" class="btn-secondary">✅ 全选船坞</button>
+              <button id="btn-pool-clear" class="btn-secondary">🗑️ 清空</button>
+            </div>
+          </div>
+          <div class="pool-mode-bar">
+            <label class="checkbox-row">
+              <input id="pool-group-by-ship" type="checkbox" />
+              <span>按舰名归类（同舰皮肤合并显示）</span>
+            </label>
+            <label class="checkbox-row pool-sub-toggle" id="pool-random-skin-wrap">
+              <input id="pool-random-skin" type="checkbox" />
+              <span>↳ 每次随机皮肤</span>
+            </label>
+          </div>
+          <div id="secretary-pool-grid" class="pool-grid"></div>
+        </div>
+
+        <div class="card">
+          <h3>⏱️ 轮换设置</h3>
+          <div class="form-row">
+            <label class="checkbox-row">
+              <input id="rot-enabled" type="checkbox" />
+              <span>定时自动轮换</span>
+            </label>
+            <label class="inline-field">
+              <span>间隔/分钟</span>
+              <input id="rot-interval" type="number" min="5" max="1440" value="60" />
+            </label>
+            <label class="checkbox-row">
+              <input id="rot-random-pool" type="checkbox" />
+              <span>每轮结束后从候选池重抽 5 位</span>
+            </label>
+          </div>
+          <div class="form-actions">
+            <button id="btn-save-rotation" class="btn-primary">保存</button>
+          </div>
+        </div>
+      </section>
+
+      <!-- 3. 换装商城（仿游戏船坞 + l2d.su 多维筛选） -->
+      <section class="tab-view" id="tab-supply">
+        <header class="view-header az-header">
+          <div class="az-title-group">
+            <h1>🛍️ 换装商城</h1>
+            <span class="az-count" id="supply-count">待检索</span>
+          </div>
+          <div class="header-actions">
+            <span id="supply-status" class="supply-inline-status">本地索引秒开</span>
+            <button id="btn-supply-refresh" class="btn-secondary">🔄 更新索引</button>
+          </div>
+        </header>
+
+        <div class="az-filter-panel">
+          <div class="az-filter-row">
+            <div class="az-filter-bar" id="supply-type-bar">
+              <button class="filter-chip active" data-type="all">全部</button>
+              <button class="filter-chip" data-type="live2d">Live2D</button>
+              <button class="filter-chip" data-type="spine">Spine</button>
+              <button class="filter-chip" data-type="static">原画</button>
+            </div>
+            <input id="supply-query" class="input-search" type="text" placeholder="搜索舰娘名 / 皮肤名（如：天狼星、大凤、柴郡）..." />
+            <button id="btn-supply-search" class="btn-primary">🔍 搜索</button>
+          </div>
+          <div class="az-filter-row">
+            <select id="supply-faction" class="filter-select">
+              <option value="all">阵营：全部</option>
+              <option value="白鹰">白鹰</option>
+              <option value="皇家">皇家</option>
+              <option value="重樱">重樱</option>
+              <option value="铁血">铁血</option>
+              <option value="东煌">东煌</option>
+              <option value="撒丁">撒丁</option>
+              <option value="北方联合">北方联合</option>
+              <option value="自由鸢尾">自由鸢尾</option>
+              <option value="维希教廷">维希教廷</option>
+              <option value="META">META</option>
+              <option value="其他">其他</option>
+            </select>
+            <select id="supply-shiptype" class="filter-select">
+              <option value="all">舰种：全部</option>
+              <option value="驱逐">驱逐 (DD)</option>
+              <option value="轻巡">轻巡 (CL)</option>
+              <option value="重巡">重巡 (CA)</option>
+              <option value="战列">战列 (BB)</option>
+              <option value="航母">航母 (CV)</option>
+              <option value="潜艇">潜艇 (SS)</option>
+              <option value="其他">其他</option>
+            </select>
+            <select id="supply-rarity" class="filter-select">
+              <option value="all">稀有度：全部</option>
+              <option value="UR">海上传奇 (UR)</option>
+              <option value="SSR">超稀有 (SSR)</option>
+              <option value="SR">精锐 (SR)</option>
+              <option value="R">稀有 (R)</option>
+              <option value="N">普通 (N)</option>
+            </select>
+            <select id="supply-sort" class="filter-select">
+              <option value="rarity">排序：稀有度</option>
+              <option value="type">排序：形态优先</option>
+              <option value="name">排序：名称</option>
+            </select>
+            <button id="supply-reset-filter" class="btn-secondary">重置</button>
+          </div>
+        </div>
+
+        <div id="supply-results" class="supply-grid"></div>
+        <div id="supply-pagination" class="pagination-bar hidden"></div>
+      </section>
+
+      <!-- 4. 设置 -->
+      <section class="tab-view" id="tab-settings">
+        <header class="view-header az-header">
+          <div class="az-title-group">
+            <h1>⚙️ 设置</h1>
+          </div>
+        </header>
+
+        <div class="settings-grid">
+          <div class="card">
+            <h3>🤖 AI 陪聊</h3>
+            <label class="field">
+              <span>Base URL</span>
+              <input id="ai-base-url" type="text" placeholder="https://api.deepseek.com/v1" />
+            </label>
+            <label class="field">
+              <span>API Key</span>
+              <input id="ai-api-key" type="password" placeholder="sk-..." />
+            </label>
+            <label class="field">
+              <span>Model</span>
+              <input id="ai-model" type="text" placeholder="deepseek-chat" />
+            </label>
+            <label class="field">
+              <span>自定义人设</span>
+              <textarea id="ai-prompt" rows="3" placeholder="留空自动跟随当前秘书舰"></textarea>
+            </label>
+          </div>
+
+          <div class="card">
+            <h3>🪟 窗口与常规</h3>
+            <label class="checkbox-row">
+              <input id="win-chibi" type="checkbox" />
+              <span>默认以 Q 版小人待机</span>
+            </label>
+            <label class="volume-row">
+              <span>角色缩放</span>
+              <input id="win-scale" type="range" min="35" max="350" step="5" value="100" />
+              <span id="win-scale-val" class="volume-val">100%</span>
+            </label>
+            <label class="volume-row">
+              <span>语音音量</span>
+              <input id="win-volume" type="range" min="0" max="100" step="1" value="80" />
+              <span id="win-volume-val" class="volume-val">80%</span>
+            </label>
+            <label class="checkbox-row">
+              <input id="win-mute" type="checkbox" />
+              <span>关闭语音播放</span>
+            </label>
+            <label class="checkbox-row">
+              <input id="win-hitzones" type="checkbox" />
+              <span>显示可触摸区域与互动提示</span>
+            </label>
+            <label class="checkbox-row">
+              <input id="win-oathring" type="checkbox" />
+              <span>💍 誓约模式（显示婚戒 Paramring）</span>
+            </label>
+            <label class="checkbox-row">
+              <input id="win-ontop" type="checkbox" />
+              <span>窗口置顶</span>
+            </label>
+            <label class="checkbox-row">
+              <input id="win-locked" type="checkbox" />
+              <span>锁定位置</span>
+            </label>
+            <label class="checkbox-row">
+              <input id="win-open-at-login" type="checkbox" />
+              <span>🚀 开机自动启动</span>
+            </label>
+            <div class="form-actions" style="margin-top: 14px;">
+              <button id="btn-save-settings" class="btn-primary">💾 保存</button>
+            </div>
+          </div>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <div id="toast" class="toast hidden"></div>
+  <script src="./hub.js"></script>
+</body>
+</html>

@@ -1,0 +1,244 @@
+/**
+ * RendererManager - 高清三合一桌宠渲染引擎统一调度器
+ * 支持 Q版待机 / Live2D / Spine / Static 切换、精准部位判定与首帧封面截图捕获
+ */
+window.RendererManager = class RendererManager {
+  constructor(mountEl) {
+    // 全局默认纹理过滤策略：最高清晰度 Mipmap + 各向异性过滤
+    if (window.PIXI?.BaseTexture?.defaultOptions) {
+      window.PIXI.BaseTexture.defaultOptions.mipmap = window.PIXI.MIPMAP_MODES.ON;
+      window.PIXI.BaseTexture.defaultOptions.scaleMode = window.PIXI.SCALE_MODES.LINEAR;
+      window.PIXI.BaseTexture.defaultOptions.anisotropicLevel = 16;
+    }
+
+    this.mountEl = mountEl;
+    this.width = mountEl.clientWidth || 620;
+    this.height = mountEl.clientHeight || 740;
+    const dpr = Math.max(window.devicePixelRatio || 1, 2);
+
+    this.app = new PIXI.Application({
+      width: this.width,
+      height: this.height,
+      backgroundAlpha: 0,
+      antialias: true,
+      autoDensity: true,
+      resolution: dpr,
+      preserveDrawingBuffer: true,
+      powerPreference: 'high-performance',
+    });
+    this.app.view.style.width = '100%';
+    this.app.view.style.height = '100%';
+    this.app.view.style.display = 'block';
+    this.mountEl.innerHTML = '';
+    this.mountEl.appendChild(this.app.view);
+
+    this.adapter = null;
+    this.mode = 'static';
+    this.scale = 1;
+    this.offsetX = 0;
+    this.offsetY = 0;
+
+    this.app.ticker.add(() => {
+      if (this.adapter && typeof this.adapter.update === 'function') {
+        this.adapter.update(this.app.ticker.deltaMS);
+      }
+    });
+  }
+
+  static upgradeTextureQuality(baseTexture) {
+    if (!baseTexture) return;
+    baseTexture.mipmap = window.PIXI.MIPMAP_MODES.ON;
+    baseTexture.scaleMode = window.PIXI.SCALE_MODES.LINEAR;
+    baseTexture.anisotropicLevel = 16;
+    if (typeof baseTexture.update === 'function') {
+      baseTexture.update();
+    }
+  }
+
+  clearAdapter() {
+    if (!this.adapter) return;
+    if (this.adapter.container) {
+      this.app.stage.removeChild(this.adapter.container);
+    }
+    this.adapter.destroy();
+    this.adapter = null;
+  }
+
+  async loadModel(descriptor, options = {}) {
+    this.clearAdapter();
+    const displayMode = options.displayMode || 'full';
+    const chibiCandidate =
+      descriptor.chibiUrl || descriptor.previewUrl || (descriptor.urls || [])[0] || '';
+
+    this.offsetX = 0;
+    this.offsetY = 0;
+
+    if (displayMode === 'chibi') {
+      if (descriptor.chibiSpineEntryUrl) {
+        this.mode = 'chibi-spine';
+        const adapter = new window.SpineAdapter(this.app, this.width, this.height);
+        await adapter.load(descriptor.chibiSpineEntryUrl, { isChibi: true });
+        adapter.setScale(this.scale);
+        this.app.stage.addChild(adapter.container);
+        this.adapter = adapter;
+        return this.getInspector();
+      }
+      if (chibiCandidate) {
+        this.mode = 'chibi';
+        const adapter = new window.StaticAdapter(this.app, this.width, this.height);
+        await adapter.load([chibiCandidate], { isChibi: true });
+        adapter.setScale(this.scale);
+        this.app.stage.addChild(adapter.container);
+        this.adapter = adapter;
+        return this.getInspector();
+      }
+    }
+
+    const { type } = descriptor;
+    this.mode = type || 'static';
+
+    if (type === 'live2d') {
+      const adapter = new window.Live2DAdapter(this.app, this.width, this.height);
+      await adapter.load(descriptor.entryUrl);
+      adapter.setScale(this.scale);
+      this.app.stage.addChild(adapter.container);
+      this.adapter = adapter;
+    } else if (type === 'spine') {
+      const adapter = new window.SpineAdapter(this.app, this.width, this.height);
+      await adapter.load(descriptor.entryUrl);
+      adapter.setScale(this.scale);
+      this.app.stage.addChild(adapter.container);
+      this.adapter = adapter;
+    } else {
+      const adapter = new window.StaticAdapter(this.app, this.width, this.height);
+      await adapter.load(descriptor.urls || [], { isChibi: false });
+      adapter.setScale(this.scale);
+      this.app.stage.addChild(adapter.container);
+      this.adapter = adapter;
+    }
+
+    return this.getInspector();
+  }
+
+  setScale(scale) {
+    this.scale = scale;
+    this.adapter?.setScale?.(scale);
+  }
+
+  resize(width, height) {
+    const w = Math.max(1, Math.round(width || this.mountEl.clientWidth || 620));
+    const h = Math.max(1, Math.round(height || this.mountEl.clientHeight || 740));
+    if (w === this.width && h === this.height) return;
+    this.width = w;
+    this.height = h;
+    this.app.renderer.resize(w, h);
+    this.adapter?.setStageSize?.(w, h);
+  }
+
+  addOffset(dx, dy) {
+    this.offsetX += dx;
+    this.offsetY += dy;
+    this.adapter?.setOffset?.(this.offsetX, this.offsetY);
+  }
+
+  resetView() {
+    this.offsetX = 0;
+    this.offsetY = 0;
+    this.scale = 1;
+    this.adapter?.setOffset?.(0, 0);
+    this.adapter?.setScale?.(1);
+  }
+
+  onPointerMove(clientX, clientY) {
+    if (this.mode === 'live2d') {
+      this.adapter?.lookAt?.(clientX, clientY);
+    }
+  }
+
+  hitTest(clientX, clientY) {
+    if (!this.adapter) return false;
+    return this.adapter.hitTest(clientX, clientY);
+  }
+
+  detectBodyZone(clientX, clientY) {
+    if (typeof this.adapter?.detectZone === 'function') {
+      return this.adapter.detectZone(clientX, clientY);
+    }
+    const bounds = this.getBounds();
+    if (!bounds || bounds.height <= 0) return 'body';
+    const relY = (clientY - bounds.y) / bounds.height;
+    if (relY <= 0.30) return 'head';
+    if (relY <= 0.56) return 'special';
+    return 'body';
+  }
+
+  getBounds() {
+    return this.adapter?.getBounds?.() || null;
+  }
+
+  getHitZonesOverlay() {
+    return this.adapter?.getHitZonesOverlay?.() || [];
+  }
+
+  playInteraction(zone) {
+    return this.adapter?.playInteraction?.(zone) || '';
+  }
+
+  setDragging(dragging) {
+    this.adapter?.setDragging?.(!!dragging);
+  }
+
+  setFocusMode(active) {
+    this.adapter?.setFocusMode?.(!!active);
+  }
+
+  setDocked(docked) {
+    this.adapter?.setDocked?.(!!docked);
+  }
+
+  setMusicMode(playing) {
+    this.adapter?.setMusicMode?.(!!playing);
+  }
+
+  setPatEnjoy(active) {
+    this.adapter?.setPatEnjoy?.(!!active);
+  }
+
+  playCelebration() {
+    this.adapter?.playCelebration?.();
+  }
+
+  /**
+   * 捕获当前渲染模型首帧作为正式封面 PNG DataURL（最大边 360px）
+   */
+  capturePreviewDataUrl() {
+    if (!this.adapter?.container || !this.app?.renderer?.extract?.canvas) return '';
+    try {
+      const rawCanvas = this.app.renderer.extract.canvas(this.adapter.container);
+      if (!rawCanvas || rawCanvas.width < 10 || rawCanvas.height < 10) return '';
+      const maxEdge = 360;
+      const ratio = Math.min(1, maxEdge / Math.max(rawCanvas.width, rawCanvas.height));
+      const outW = Math.max(1, Math.round(rawCanvas.width * ratio));
+      const outH = Math.max(1, Math.round(rawCanvas.height * ratio));
+      const out = document.createElement('canvas');
+      out.width = outW;
+      out.height = outH;
+      const ctx = out.getContext('2d');
+      ctx.drawImage(rawCanvas, 0, 0, outW, outH);
+      return out.toDataURL('image/png');
+    } catch {
+      return '';
+    }
+  }
+
+  getInspector() {
+    return (
+      this.adapter?.getInspector?.() || {
+        mode: this.mode,
+        expressions: [],
+        motions: [],
+        parts: [],
+      }
+    );
+  }
+};

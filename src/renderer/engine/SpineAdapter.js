@@ -1,0 +1,502 @@
+/**
+ * SpineAdapter - 高清 Spine 动态立绘与 SD Q 版骨骼动画渲染适配器
+ * 强制开启图集 Mipmap + 16x 各向异性过滤，支持 isChibi 动态 Q 版模式与舒适热区
+ */
+window.SpineAdapter = class SpineAdapter {
+  constructor(app, stageWidth, stageHeight) {
+    this.app = app;
+    this.stageWidth = stageWidth;
+    this.stageHeight = stageHeight;
+    this.container = new PIXI.Container();
+    this.spineObj = null;
+    this.userScale = 1;
+    this.baseScale = 1;
+    this.offsetX = 0;
+    this.offsetY = 0;
+    this.timeScale = 1;
+    this.animations = [];
+    this.currentAnim = '';
+    this.defaultIdleAnim = '';
+    this.hiddenSlots = new Set();
+    this.slotNames = [];
+    this.isChibi = false;
+    this.facing = 1;
+    this.roamX = 0;
+    this.roamTargetX = 0;
+    this.chibiState = 'stand'; // 'stand' | 'walk' | 'sit' | 'emote' | 'drag'
+    this.chibiStateTimer = 2.8;
+    this.focusMode = false;
+    this.docked = false;
+    this.musicMode = false;
+    this.musicElapsed = 0;
+    this.patEnjoyTimer = 0;
+  }
+
+  async load(skelUrl, options = {}) {
+    if (!window.PIXI?.Assets || !window.PIXI?.spine?.Spine) {
+      throw new Error('Spine 运行时未就绪');
+    }
+
+    this.isChibi = !!options.isChibi;
+    const resource = await window.PIXI.Assets.load(skelUrl);
+    if (!resource || !resource.spineData) {
+      throw new Error('未能解析 Spine 骨架数据');
+    }
+
+    const atlasPages = resource.spineAtlas?.pages || [];
+    for (const page of atlasPages) {
+      window.RendererManager.upgradeTextureQuality(page?.baseTexture);
+    }
+
+    const spineObj = new window.PIXI.spine.Spine(resource.spineData);
+    this.spineObj = spineObj;
+    if (spineObj.state?.data) {
+      spineObj.state.data.defaultMix = 0.2;
+    }
+
+    this.animations = (resource.spineData.animations || []).map((a) => a.name);
+    this.slotNames = (spineObj.skeleton?.slots || []).map((s) => s.data.name);
+
+    const idleCandidate = this.isChibi
+      ? this.findAnim(['stand', 'stand2', 'idle', 'wait', 'normal']) || this.animations[0] || ''
+      : this.animations.find((n) => /^(normal|idle|stand|loop)$/i.test(n)) ||
+        this.animations.find((n) => /(normal|idle)/i.test(n)) ||
+        this.animations[0] ||
+        '';
+    this.defaultIdleAnim = idleCandidate;
+
+    if (idleCandidate) this.playAnimation(idleCandidate, true);
+    spineObj.skeleton?.setToSetupPose?.();
+    if (idleCandidate) this.playAnimation(idleCandidate, true);
+    spineObj.update(0.05);
+
+    const rawBounds = spineObj.getLocalBounds();
+    const skelW = Number(resource.spineData?.width) || 0;
+    const skelH = Number(resource.spineData?.height) || 0;
+    const w = Math.max(1, rawBounds.width || 0, skelW);
+    const h = Math.max(1, rawBounds.height || 0, skelH);
+    const localBounds =
+      rawBounds.width > 1 && rawBounds.height > 1
+        ? rawBounds
+        : {
+            x: Number(resource.spineData?.x) || -w / 2,
+            y: -(Number(resource.spineData?.y) || 0) - h,
+            width: w,
+            height: h,
+          };
+
+    if (this.isChibi) {
+      this.baseScale = Math.min(182 / w, 182 / h);
+    } else {
+      const maxW = 620 * 0.94;
+      const maxH = 740 * 0.92;
+      this.baseScale = Math.min(maxW / w, maxH / h);
+    }
+    this.localBounds = localBounds;
+
+    this.applyTransform();
+    this.container.addChild(spineObj);
+    this.clampChibiBottomInStage();
+  }
+
+  clampChibiBottomInStage() {
+    if (!this.isChibi || !this.spineObj || this.offsetY !== 0) return;
+    const wb = this.spineObj.getBounds();
+    if (!wb || wb.height <= 10) return;
+    const limitY = this.stageHeight - 40;
+    if (wb.y + wb.height > limitY) {
+      const delta = wb.y + wb.height - limitY;
+      this.spineObj.y -= Math.min(delta, 220);
+    }
+  }
+
+  applyTransform() {
+    if (!this.spineObj || !this.localBounds) return;
+    const s = this.baseScale * this.userScale;
+    this.spineObj.scale.set(this.isChibi ? s * this.facing : s, s);
+    const centerX = this.localBounds.x + this.localBounds.width / 2;
+    const bottomY = this.localBounds.y + this.localBounds.height;
+    const bottomPad = this.isChibi ? 54 : 14;
+    const rx = this.isChibi ? this.roamX : 0;
+    this.spineObj.position.set(
+      this.stageWidth / 2 - centerX * s * (this.isChibi ? this.facing : 1) + this.offsetX + rx,
+      this.stageHeight - bottomPad - bottomY * s + this.offsetY
+    );
+    this.clampChibiBottomInStage();
+  }
+
+  findAnim(keywords) {
+    for (const k of keywords) {
+      const exact = this.animations.find((n) => n.toLowerCase() === k);
+      if (exact) return exact;
+    }
+    return this.animations.find((n) => keywords.some((k) => n.toLowerCase().includes(k))) || '';
+  }
+
+  setDragging(dragging) {
+    if (!this.isChibi || !this.spineObj) return;
+    if (dragging) {
+      this.chibiState = 'drag';
+      const dragAnim = this.findAnim(['tuozhuai', 'drag']);
+      if (dragAnim) this.playAnimation(dragAnim, true);
+    } else if (this.chibiState === 'drag') {
+      if (this.focusMode || this.docked) {
+        this.chibiState = 'sit';
+        const sitAnim = this.findAnim(['sit', 'zuo', 'sleep']) || this.defaultIdleAnim;
+        if (sitAnim) this.playAnimation(sitAnim, true);
+      } else {
+        this.chibiState = 'stand';
+        this.chibiStateTimer = 3.5 + Math.random() * 3.5;
+        if (this.defaultIdleAnim) this.playAnimation(this.defaultIdleAnim, true);
+      }
+    }
+  }
+
+  setFocusMode(active) {
+    this.focusMode = !!active;
+    if (!this.isChibi || !this.spineObj) return;
+    if (this.focusMode || this.docked) {
+      this.chibiState = 'sit';
+      this.roamTargetX = this.roamX;
+      const sitAnim = this.findAnim(['sit', 'zuo', 'sleep']) || this.defaultIdleAnim;
+      if (sitAnim) this.playAnimation(sitAnim, true);
+    } else if (this.chibiState === 'sit') {
+      this.chibiState = 'stand';
+      this.chibiStateTimer = 3.5 + Math.random() * 3;
+      if (this.defaultIdleAnim) this.playAnimation(this.defaultIdleAnim, true);
+    }
+  }
+
+  setDocked(docked) {
+    this.docked = !!docked;
+    if (!this.isChibi || !this.spineObj) return;
+    if (this.docked) {
+      this.chibiState = 'sit';
+      this.roamTargetX = this.roamX;
+      const sitAnim = this.findAnim(['sit', 'zuo', 'sleep']) || this.defaultIdleAnim;
+      if (sitAnim) this.playAnimation(sitAnim, true);
+    } else if (!this.focusMode && this.chibiState === 'sit') {
+      this.chibiState = 'stand';
+      this.chibiStateTimer = 3.5 + Math.random() * 3;
+      if (this.defaultIdleAnim) this.playAnimation(this.defaultIdleAnim, true);
+    }
+  }
+
+  setMusicMode(playing) {
+    this.musicMode = !!playing;
+    if (!this.musicMode && this.spineObj && this.patEnjoyTimer <= 0) {
+      this.spineObj.rotation = 0;
+      this.applyTransform();
+    }
+  }
+
+  setPatEnjoy(active) {
+    this.patEnjoyTimer = active ? 1.5 : 0;
+    if (!active && this.spineObj && !this.musicMode) {
+      this.spineObj.rotation = 0;
+    }
+  }
+
+  playCelebration() {
+    if (!this.spineObj || !this.animations.length) return;
+    const anim = this.findAnim(['victory', 'dance', 'cheer', 'happy', 'touch']);
+    if (anim) this.playOneShotEmote(anim);
+  }
+
+  setScale(scale) {
+    this.userScale = scale;
+    this.applyTransform();
+  }
+
+  setStageSize(width, height) {
+    this.stageWidth = width;
+    this.stageHeight = height;
+    this.applyTransform();
+  }
+
+  setOffset(ox, oy) {
+    this.offsetX = ox;
+    this.offsetY = oy;
+    this.applyTransform();
+  }
+
+  setTimeScale(speed) {
+    this.timeScale = speed;
+    if (this.spineObj?.state) this.spineObj.state.timeScale = speed;
+  }
+
+  isOneShotPlaying() {
+    const cur = this.spineObj?.state?.getCurrent?.(0);
+    if (!cur || cur.loop) return false;
+    const end = Number(cur.animationEnd) || Number(cur.animation?.duration) || 0;
+    if (end <= 0) return false;
+    return cur.trackTime < end - 0.04;
+  }
+
+  playAnimation(name, loop = true) {
+    if (!this.spineObj || !this.animations.includes(name)) return null;
+    this.currentAnim = name;
+    const entry = this.spineObj.state.setAnimation(0, name, loop);
+    if (!loop && this.defaultIdleAnim && this.defaultIdleAnim !== name) {
+      this.spineObj.state.addAnimation(0, this.defaultIdleAnim, true, 0);
+    }
+    return entry;
+  }
+
+  playOneShotEmote(name) {
+    const entry = this.playAnimation(name, false);
+    if (!entry) return;
+    const dur = Number(entry?.animation?.duration) || 2.4;
+    if (this.isChibi) {
+      this.chibiState = 'emote';
+      this.roamTargetX = this.roamX;
+      this.chibiStateTimer = Math.max(2.2, dur + 0.9);
+    }
+  }
+
+  playInteraction(zone) {
+    if (!this.animations.length) return;
+    const zoneKeywords = this.isChibi
+      ? {
+          head: ['touch', 'victory', 'cheer', 'happy', 'move'],
+          pat: ['touch', 'victory', 'cheer', 'happy', 'move'],
+          special: ['victory', 'cheer', 'skill', 'touch'],
+          drag: ['drag', 'tuozhuai', 'move'],
+          body: ['touch', 'victory', 'cheer', 'move'],
+        }
+      : {
+          head: ['head', 'touch_head', 'pat', 'touch'],
+          pat: ['head', 'touch_head', 'pat', 'touch'],
+          special: ['special', 'touch_special', 'drag', 'touch'],
+          drag: ['drag', 'touch_drag', 'touch'],
+          body: ['touch', 'tap', 'login', 'drag'],
+        };
+    const keys = zoneKeywords[zone] || zoneKeywords.body;
+    const nonIdle = this.animations.filter((n) => n !== this.defaultIdleAnim);
+    const matched = nonIdle.filter((n) => keys.some((k) => n.toLowerCase().includes(k)));
+    const pool = matched.length ? matched : nonIdle;
+    if (!pool.length) return;
+    const pick = pool[Math.floor(Math.random() * pool.length)];
+    this.playOneShotEmote(pick);
+  }
+
+  detectZone(clientX, clientY) {
+    if (!this.spineObj) return 'body';
+    const bounds = this.spineObj.getBounds();
+    if (!bounds || bounds.height <= 0 || bounds.width <= 0) return 'body';
+    const relX = (clientX - bounds.x) / bounds.width;
+    const relY = (clientY - bounds.y) / bounds.height;
+    if (this.isChibi) {
+      if (relY <= 0.56 && relX >= 0.14 && relX <= 0.86) return 'head';
+      if (relY <= 0.78 && relX >= 0.18 && relX <= 0.82) return 'special';
+      return 'body';
+    }
+    if (relY <= 0.30 && relX >= 0.20 && relX <= 0.80) return 'head';
+    if (relY <= 0.56 && relX >= 0.22 && relX <= 0.78) return 'special';
+    return 'body';
+  }
+
+  setSlotVisible(slotName, visible) {
+    if (!this.spineObj?.skeleton) return;
+    const slot = this.spineObj.skeleton.findSlot(slotName);
+    if (!slot) return;
+    if (visible) {
+      this.hiddenSlots.delete(slotName);
+      slot.color.a = 1;
+    } else {
+      this.hiddenSlots.add(slotName);
+      slot.color.a = 0;
+    }
+  }
+
+  toggleAutoHideBackground() {
+    const bgRegex = /(^|_)(bg|back|background|scene|beijing|floor|wall|sky)(_|$|\d)/i;
+    const bgSlots = this.slotNames.filter((n) => bgRegex.test(n));
+    if (!bgSlots.length) return { matched: 0, hidden: false };
+    const alreadyHidden = bgSlots.every((n) => this.hiddenSlots.has(n));
+    for (const n of bgSlots) this.setSlotVisible(n, alreadyHidden);
+    return { matched: bgSlots.length, hidden: !alreadyHidden };
+  }
+
+  update(deltaMS = 16.67) {
+    if (!this.spineObj) return;
+    const dt = Math.min(0.1, Math.max(0, (deltaMS || 16.67) * 0.001));
+    this.musicElapsed += dt;
+
+    if (this.hiddenSlots.size) {
+      for (const name of this.hiddenSlots) {
+        const slot = this.spineObj.skeleton.findSlot(name);
+        if (slot) slot.color.a = 0;
+      }
+    }
+
+    if (this.patEnjoyTimer > 0 && this.chibiState !== 'drag') {
+      this.patEnjoyTimer = Math.max(0, this.patEnjoyTimer - dt);
+      this.spineObj.rotation = Math.sin(this.musicElapsed * 9.5) * (this.isChibi ? 0.055 : 0.02);
+      if (this.patEnjoyTimer <= 0 && !this.musicMode) {
+        this.spineObj.rotation = 0;
+      }
+    } else if (this.musicMode && this.chibiState !== 'drag' && this.chibiState !== 'walk') {
+      const s = this.baseScale * this.userScale;
+      const sway = Math.sin(this.musicElapsed * 5.2) * (this.isChibi ? 0.048 : 0.018);
+      const bounce = 1 + Math.abs(Math.sin(this.musicElapsed * 5.2)) * (this.isChibi ? 0.018 : 0.008);
+      const sy = s * bounce;
+      this.spineObj.rotation = sway;
+      this.spineObj.scale.set(this.isChibi ? s * this.facing : s, sy);
+      if (this.localBounds) {
+        const bottomY = this.localBounds.y + this.localBounds.height;
+        const bottomPad = this.isChibi ? 54 : 14;
+        this.spineObj.y = this.stageHeight - bottomPad - bottomY * sy + this.offsetY;
+      }
+      this.clampChibiBottomInStage();
+    } else if (this.spineObj.rotation !== 0) {
+      this.spineObj.rotation = 0;
+      this.applyTransform();
+    } else {
+      this.clampChibiBottomInStage();
+    }
+
+    if (!this.isChibi || this.chibiState === 'drag' || this.focusMode || this.docked) return;
+    if (this.isOneShotPlaying()) return;
+    this.chibiStateTimer -= dt;
+
+    if (this.chibiState === 'walk') {
+      const diff = this.roamTargetX - this.roamX;
+      const speed = 28;
+      if (Math.abs(diff) <= 1.5 || this.chibiStateTimer <= 0) {
+        this.roamX = this.roamTargetX;
+        this.chibiState = 'stand';
+        this.chibiStateTimer = 4 + Math.random() * 4;
+        if (this.defaultIdleAnim) this.playAnimation(this.defaultIdleAnim, true);
+        this.applyTransform();
+      } else {
+        const dir = diff > 0 ? 1 : -1;
+        this.facing = dir;
+        this.roamX += dir * Math.min(Math.abs(diff), speed * dt);
+        this.applyTransform();
+      }
+      return;
+    }
+
+    if (this.chibiStateTimer <= 0) {
+      const r = Math.random();
+      if (r < 0.38) {
+        const nextTarget = Math.round((Math.random() * 2 - 1) * 75);
+        if (Math.abs(nextTarget - this.roamX) > 16) {
+          this.roamTargetX = nextTarget;
+          this.facing = nextTarget >= this.roamX ? 1 : -1;
+          this.chibiState = 'walk';
+          this.chibiStateTimer = 6.5;
+          const moveAnim = this.findAnim(['move', 'walk', 'run']);
+          if (moveAnim) this.playAnimation(moveAnim, true);
+          this.applyTransform();
+        } else {
+          this.chibiStateTimer = 3.0;
+        }
+      } else if (r < 0.66) {
+        const restAnim = this.findAnim(['sit', 'sleep', 'zuo']);
+        if (restAnim) {
+          this.chibiState = 'sit';
+          this.chibiStateTimer = 6 + Math.random() * 5;
+          this.playAnimation(restAnim, true);
+        } else {
+          this.chibiStateTimer = 3.5;
+        }
+      } else if (r < 0.90) {
+        const emotePool = ['dance', 'victory', 'stand2', 'touch', 'cheer', 'happy']
+          .map((k) => this.animations.find((n) => n.toLowerCase().includes(k) && n !== this.defaultIdleAnim))
+          .filter(Boolean);
+        if (emotePool.length) {
+          const pick = emotePool[Math.floor(Math.random() * emotePool.length)];
+          this.playOneShotEmote(pick);
+        } else {
+          this.chibiStateTimer = 3.2;
+        }
+      } else {
+        this.chibiState = 'stand';
+        this.chibiStateTimer = 4 + Math.random() * 4;
+        if (this.defaultIdleAnim) this.playAnimation(this.defaultIdleAnim, true);
+      }
+    }
+  }
+
+  hitTest(clientX, clientY) {
+    if (!this.spineObj) return false;
+    const bounds = this.spineObj.getBounds();
+    const pad = this.isChibi ? 16 : 0;
+    return (
+      clientX >= bounds.x - pad &&
+      clientX <= bounds.x + bounds.width + pad &&
+      clientY >= bounds.y - pad &&
+      clientY <= bounds.y + bounds.height + pad
+    );
+  }
+
+  getHitZonesOverlay() {
+    const b = this.getBounds();
+    if (!b || b.width <= 0 || b.height <= 0) return [];
+    const headEnd = this.isChibi ? 0.56 : 0.30;
+    const specEnd = this.isChibi ? 0.78 : 0.56;
+    return [
+      {
+        x: b.x + b.width * 0.18,
+        y: b.y,
+        width: b.width * 0.64,
+        height: b.height * headEnd,
+        kind: 'head',
+        label: '🌸 摸头',
+        detail: '点击 / 轻抚',
+      },
+      {
+        x: b.x + b.width * 0.22,
+        y: b.y + b.height * headEnd,
+        width: b.width * 0.56,
+        height: b.height * (specEnd - headEnd),
+        kind: 'special',
+        label: '💢 特殊',
+        detail: '点击特殊',
+      },
+      {
+        x: b.x + b.width * 0.14,
+        y: b.y + b.height * specEnd,
+        width: b.width * 0.72,
+        height: b.height * (1 - specEnd),
+        kind: 'body',
+        label: '✨ 互动',
+        detail: '点击对话',
+      },
+    ];
+  }
+
+  getBounds() {
+    return this.spineObj ? this.spineObj.getBounds() : null;
+  }
+
+  getInspector() {
+    return {
+      mode: this.isChibi ? 'chibi-spine' : 'spine',
+      timeScale: this.timeScale,
+      expressions: [],
+      motions: this.animations.map((name, index) => ({
+        group: 'spine',
+        index,
+        name,
+        label: name,
+        active: name === this.currentAnim,
+      })),
+      parts: this.slotNames.slice(0, 80).map((id) => ({
+        id,
+        visible: !this.hiddenSlots.has(id),
+      })),
+    };
+  }
+
+  destroy() {
+    if (this.spineObj) {
+      this.container.removeChild(this.spineObj);
+      this.spineObj.destroy({ children: true });
+      this.spineObj = null;
+    }
+    this.container.destroy({ children: true });
+  }
+};

@@ -1,0 +1,162 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>DesktopAzur</title>
+  <link rel="stylesheet" href="./style.css" />
+</head>
+<body>
+  <div id="stage">
+    <!-- 动态跟随人物头顶的悬浮台词 / 提醒气泡 -->
+    <div id="bubble" class="ui-interactive hidden">
+      <div class="bubble-header">
+        <span class="bubble-badge">
+          🌸 <span id="bubble-ship-name">长门</span>
+        </span>
+      </div>
+      <div id="bubble-text"></div>
+      <div id="bubble-actions" class="hidden"></div>
+    </div>
+
+    <!-- 头顶常驻专注倒计时胶囊 -->
+    <div id="focus-pill" class="ui-interactive hidden">
+      <span id="focus-pill-icon">🍅</span>
+      <span id="focus-pill-time">30:00</span>
+      <div class="focus-pill-actions">
+        <button type="button" id="focus-btn-pause" title="暂停/继续">⏸</button>
+        <button type="button" id="focus-btn-stop" title="结束">✕</button>
+      </div>
+      <div class="focus-progress-track"><div id="focus-progress-bar"></div></div>
+    </div>
+
+    <!-- 拖拽窗口顶边磁吸提示胶囊 -->
+    <div id="snap-hint" class="hidden">🧲 松手即可趴在窗口顶边</div>
+
+    <!-- 碧蓝原版「委托完成！」专注收官横幅 -->
+    <div id="commission-banner" class="ui-interactive hidden">
+      <div class="cb-shine"></div>
+      <div class="cb-top-bar">
+        <div class="cb-badge-wrap">
+          <span class="cb-diamond"><span>⚓</span></span>
+          <div class="cb-titles">
+            <div class="cb-main-title" id="cb-main-title">委托完成！</div>
+            <div class="cb-sub-title" id="cb-sub-title">COMMISSION COMPLETE</div>
+          </div>
+        </div>
+        <button type="button" class="icon-btn cb-close" id="cb-close" title="关闭">✕</button>
+      </div>
+      <div class="cb-body">
+        <div class="cb-ship-row">🌸 <span id="cb-ship-name">长门</span></div>
+        <div class="cb-quote" id="cb-quote">任务圆满完成！</div>
+      </div>
+      <div class="cb-actions" id="cb-actions"></div>
+    </div>
+
+    <!-- 极简自定义专注分钟浮窗 -->
+    <div id="focus-custom-panel" class="ui-interactive hidden">
+      <div class="focus-custom-title">🍅 自定义专注时长</div>
+      <form id="focus-custom-form">
+        <input id="focus-custom-minutes" type="number" min="1" max="180" value="30" />
+        <span class="focus-custom-unit">分钟</span>
+        <button type="submit" class="primary-btn">开始</button>
+        <button type="button" class="secondary-btn" id="focus-custom-cancel">取消</button>
+      </form>
+    </div>
+
+    <!-- 互动特效粒子层 -->
+    <div id="fx-layer"></div>
+
+    <!-- 可触摸区域可视化覆盖层 -->
+    <div id="hit-zone-overlay" class="hidden"></div>
+
+    <!-- PixiJS 高清三合一渲染画布 -->
+    <div id="canvas-mount"></div>
+
+    <!-- 快捷形态切换胶囊（Q版 ↔ 立绘） -->
+    <button id="mode-toggle-btn" class="ui-interactive" title="切换形态">✨ 立绘</button>
+
+    <!-- 右键菜单 -->
+    <div id="context-menu" class="ui-interactive hidden">
+      <button data-action="open-hub">⚓ 船坞</button>
+      <button data-action="next-secretary">🔄 切换秘书舰</button>
+      <div class="menu-sub-wrap" id="menu-focus-wrap">
+        <button type="button" class="menu-sub-trigger" id="menu-focus-trigger">
+          <span>🍅 专注计时</span>
+          <span class="menu-arrow">▸</span>
+        </button>
+        <div class="menu-submenu ui-interactive" id="menu-focus-sub">
+          <button data-action="focus-15">⏱️ 15 分钟</button>
+          <button data-action="focus-30">🍅 30 分钟</button>
+          <button data-action="focus-60">🔥 1 小时</button>
+          <button data-action="focus-custom">✏️ 自定义…</button>
+          <div class="menu-divider hidden" id="menu-focus-sep"></div>
+          <button data-action="focus-pause" id="menu-focus-pause" class="hidden">⏸ 暂停计时</button>
+          <button data-action="focus-stop" id="menu-focus-stop" class="hidden">⏹ 提前结束</button>
+        </div>
+      </div>
+      <button data-action="toggle-dnd" id="menu-toggle-dnd">🔕 勿扰模式</button>
+      <button data-action="toggle-bg" id="menu-toggle-bg" class="hidden">✨ 隐藏背景</button>
+      <button data-action="reset-all">🔄 重置</button>
+      <div class="menu-sub-wrap" id="menu-devtools-wrap">
+        <button type="button" class="menu-sub-trigger" id="menu-devtools-trigger">
+          <span>🛠️ 开发者工具</span>
+          <span class="menu-arrow">▸</span>
+        </button>
+        <div class="menu-submenu ui-interactive" id="menu-devtools-sub">
+          <button data-action="toggle-hitzones" id="menu-toggle-hitzones">🎯 显示触摸区</button>
+          <button data-action="toggle-cheatsheet" id="menu-toggle-cheatsheet">📖 彩蛋秘籍</button>
+        </div>
+      </div>
+      <div class="menu-divider"></div>
+      <button data-action="hide">🙈 隐藏</button>
+    </div>
+
+    <!-- 彩蛋秘籍浮窗（开发者工具 → 彩蛋秘籍） -->
+    <div id="cheatsheet-panel" class="ui-interactive hidden">
+      <div class="panel-header">
+        <span id="cheatsheet-title">📖 彩蛋秘籍</span>
+        <button class="icon-btn" id="cheatsheet-close">✕</button>
+      </div>
+      <div class="cs-toolbar">
+        <div class="cs-filter-group">
+          <button type="button" class="chip-btn active" data-cs-filter="active">当前可用</button>
+          <button type="button" class="chip-btn" data-cs-filter="all">全部规则</button>
+        </div>
+        <span id="cheatsheet-meta" class="cs-meta"></span>
+      </div>
+      <div id="cheatsheet-body" class="cs-body"></div>
+      <div class="cs-footer">
+        <button type="button" class="secondary-btn" id="cs-toggle-hitzones">🎯 显示触摸区</button>
+        <button type="button" class="secondary-btn" id="cs-reset-pose">🔄 重置姿势</button>
+      </div>
+    </div>
+
+    <!-- 紧凑 AI 陪聊浮窗（双击角色唤出） -->
+    <div id="chat-panel" class="ui-interactive hidden">
+      <div class="panel-header">
+        <span>💬 <span id="chat-ship-name">长门</span></span>
+        <button class="icon-btn" id="chat-close">✕</button>
+      </div>
+      <div id="chat-log"></div>
+      <form id="chat-form">
+        <input id="chat-input" type="text" placeholder="说点什么..." autocomplete="off" />
+        <button type="submit">发送</button>
+      </form>
+    </div>
+  </div>
+
+  <!-- 核心渲染运行时 -->
+  <script src="./vendor/pixi.min.js"></script>
+  <script src="./vendor/live2dcubismcore.min.js"></script>
+  <script src="./vendor/cubism4.min.js"></script>
+  <script src="./vendor/pixi-spine.js"></script>
+
+  <!-- 高清三合一渲染引擎 -->
+  <script src="./engine/StaticAdapter.js"></script>
+  <script src="./engine/Live2DAdapter.js"></script>
+  <script src="./engine/SpineAdapter.js"></script>
+  <script src="./engine/RendererManager.js"></script>
+  <script src="./app.js"></script>
+</body>
+</html>
