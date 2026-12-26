@@ -35,6 +35,7 @@ window.RendererManager = class RendererManager {
     this.mountEl.appendChild(this.app.view);
 
     this.adapter = null;
+    this.loadToken = 0;
     this.mode = 'static';
     this.scale = 1;
     this.offsetX = 0;
@@ -62,15 +63,20 @@ window.RendererManager = class RendererManager {
   }
 
   clearAdapter() {
-    if (!this.adapter) return;
-    if (this.adapter.container) {
-      this.app.stage.removeChild(this.adapter.container);
+    if (this.adapter) {
+      if (this.adapter.container) {
+        this.app.stage.removeChild(this.adapter.container);
+      }
+      this.adapter.destroy();
+      this.adapter = null;
     }
-    this.adapter.destroy();
-    this.adapter = null;
+    if (this.app?.stage?.children?.length) {
+      this.app.stage.removeChildren();
+    }
   }
 
   async loadModel(descriptor, options = {}) {
+    const token = ++this.loadToken;
     this.clearAdapter();
     const displayMode = options.displayMode || 'full';
     const chibiCandidate =
@@ -79,51 +85,49 @@ window.RendererManager = class RendererManager {
     this.offsetX = 0;
     this.offsetY = 0;
 
+    const commitAdapter = (adapter, nextMode) => {
+      if (token !== this.loadToken) {
+        try {
+          adapter.destroy();
+        } catch {}
+        return null;
+      }
+      this.clearAdapter();
+      this.mode = nextMode;
+      adapter.setScale(this.scale);
+      this.app.stage.addChild(adapter.container);
+      this.adapter = adapter;
+      return this.getInspector();
+    };
+
     if (displayMode === 'chibi') {
       if (descriptor.chibiSpineEntryUrl) {
-        this.mode = 'chibi-spine';
         const adapter = new window.SpineAdapter(this.app, this.width, this.height);
         await adapter.load(descriptor.chibiSpineEntryUrl, { isChibi: true });
-        adapter.setScale(this.scale);
-        this.app.stage.addChild(adapter.container);
-        this.adapter = adapter;
-        return this.getInspector();
+        return commitAdapter(adapter, 'chibi-spine');
       }
       if (chibiCandidate) {
-        this.mode = 'chibi';
         const adapter = new window.StaticAdapter(this.app, this.width, this.height);
         await adapter.load([chibiCandidate], { isChibi: true });
-        adapter.setScale(this.scale);
-        this.app.stage.addChild(adapter.container);
-        this.adapter = adapter;
-        return this.getInspector();
+        return commitAdapter(adapter, 'chibi');
       }
     }
 
     const { type } = descriptor;
-    this.mode = type || 'static';
 
     if (type === 'live2d') {
       const adapter = new window.Live2DAdapter(this.app, this.width, this.height);
       await adapter.load(descriptor.entryUrl);
-      adapter.setScale(this.scale);
-      this.app.stage.addChild(adapter.container);
-      this.adapter = adapter;
+      return commitAdapter(adapter, 'live2d');
     } else if (type === 'spine') {
       const adapter = new window.SpineAdapter(this.app, this.width, this.height);
       await adapter.load(descriptor.entryUrl);
-      adapter.setScale(this.scale);
-      this.app.stage.addChild(adapter.container);
-      this.adapter = adapter;
+      return commitAdapter(adapter, 'spine');
     } else {
       const adapter = new window.StaticAdapter(this.app, this.width, this.height);
       await adapter.load(descriptor.urls || [], { isChibi: false });
-      adapter.setScale(this.scale);
-      this.app.stage.addChild(adapter.container);
-      this.adapter = adapter;
+      return commitAdapter(adapter, type || 'static');
     }
-
-    return this.getInspector();
   }
 
   setScale(scale) {

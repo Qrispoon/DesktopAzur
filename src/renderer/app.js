@@ -959,7 +959,8 @@ async function syncState(nextState, isFirstLoad = false) {
   if (needsReload) {
     state.loadedModeKey = modeKey;
     try {
-      await renderer.loadModel(active.skin, { displayMode });
+      const loaded = await renderer.loadModel(active.skin, { displayMode });
+      if (!loaded || state.loadedModeKey !== modeKey) return;
       renderer.setDocked(state.docked);
       renderer.setMusicMode(state.mediaPlaying);
       renderer.setFocusMode(focusState.active);
