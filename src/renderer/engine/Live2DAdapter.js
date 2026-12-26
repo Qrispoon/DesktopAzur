@@ -333,6 +333,10 @@ window.Live2DAdapter = class Live2DAdapter {
   isActionPlaying() {
     const mm = this.model?.internalModel?.motionManager;
     if (!mm) return false;
+    const reservedGroup = mm.state?.reservedGroup || '';
+    if (reservedGroup && !this.isIdleGroupName(reservedGroup)) {
+      return true;
+    }
     const group = mm.state?.currentGroup || '';
     if (!group || this.isIdleGroupName(group)) return false;
     if (typeof mm.isFinished === 'function') {
@@ -1877,12 +1881,17 @@ window.Live2DAdapter = class Live2DAdapter {
       }
     }
 
-    // 多态 idle 维持（仅在没有非 idle 动画正在播放时修正，绝不打断过渡动画）
+    // 多态 idle 维持（仅在没有非 idle 动画正在播放或加载预约时修正，绝不打断过渡动画）
     const mm = this.model?.internalModel?.motionManager;
     if (mm && this.currentIdleIndex > 0 && !actionPlaying) {
       const target = this.resolveIdleMotion(this.currentIdleIndex);
+      const alreadyReserved =
+        !!target &&
+        mm.state?.reservedGroup === target.group &&
+        mm.state?.reservedIndex === target.index;
       if (
         target &&
+        !alreadyReserved &&
         mm.state?.currentGroup &&
         this.isIdleGroupName(mm.state.currentGroup) &&
         (mm.state.currentGroup !== target.group || mm.state.currentIndex !== target.index)

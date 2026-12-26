@@ -142,9 +142,40 @@ window.RendererManager = class RendererManager {
   }
 
   addOffset(dx, dy) {
+    const prevX = this.offsetX;
+    const prevY = this.offsetY;
     this.offsetX += dx;
     this.offsetY += dy;
     this.adapter?.setOffset?.(this.offsetX, this.offsetY);
+
+    // 防止 Shift+拖拽把角色（尤其是 Q 版）拖出透明窗口画布边界导致裁切或丢失
+    const b = this.getBounds();
+    if (b && b.width > 0 && b.height > 0 && this.width > 0 && this.height > 0) {
+      const isChibi = this.mode === 'chibi' || this.mode === 'chibi-spine';
+      let fixX = 0;
+      let fixY = 0;
+      if (isChibi) {
+        const pad = 8;
+        if (b.x < pad) fixX = pad - b.x;
+        else if (b.x + b.width > this.width - pad) fixX = this.width - pad - (b.x + b.width);
+        if (b.y < pad) fixY = pad - b.y;
+        else if (b.y + b.height > this.height - pad) fixY = this.height - pad - (b.y + b.height);
+      } else {
+        const minVisible = 80;
+        if (b.x + b.width < minVisible) fixX = minVisible - (b.x + b.width);
+        else if (b.x > this.width - minVisible) fixX = this.width - minVisible - b.x;
+        if (b.y + b.height < minVisible) fixY = minVisible - (b.y + b.height);
+        else if (b.y > this.height - minVisible) fixY = this.height - minVisible - b.y;
+      }
+      if (fixX !== 0 || fixY !== 0) {
+        // 若单方向画布比角色还小，避免抖动回退到上一次偏移
+        if (isChibi && b.width > this.width - 16) this.offsetX = prevX;
+        else this.offsetX += fixX;
+        if (isChibi && b.height > this.height - 16) this.offsetY = prevY;
+        else this.offsetY += fixY;
+        this.adapter?.setOffset?.(this.offsetX, this.offsetY);
+      }
+    }
   }
 
   resetView() {

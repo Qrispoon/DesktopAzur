@@ -479,10 +479,8 @@ function applyPetWindowScale(scale) {
     curBounds.width !== nextBounds.width ||
     curBounds.height !== nextBounds.height
   ) {
-    petWindow.setResizable(true);
     petWindow.setMinimumSize(PET_BASE_W, PET_BASE_H);
     petWindow.setBounds(nextBounds);
-    petWindow.setResizable(false);
     return nextBounds;
   }
   return curBounds;
@@ -528,11 +526,45 @@ function loadAppIcon() {
 
 function applyOpenAtLogin(enabled) {
   try {
-    if (process.platform === 'win32' || process.platform === 'darwin') {
+    if (process.platform === 'win32') {
+      const openAtLogin = !!enabled;
+      if (app.isPackaged) {
+        app.setLoginItemSettings({ openAtLogin, path: process.execPath });
+        return;
+      }
+
+      // 开发态 / 通过启动器运行时，避免把裸 electron.exe 写进开机启动项导致开机弹出 Electron 默认欢迎页
+      const appRoot = path.resolve(app.getAppPath());
+      const launcherExe = path.join(appRoot, 'DesktopAzur.exe');
+      const useLauncher = fs.existsSync(launcherExe);
+
+      // 清理历史可能残留的裸 electron.exe 自启项
+      try {
+        app.setLoginItemSettings({ openAtLogin: false, path: process.execPath });
+      } catch {}
+
+      if (!openAtLogin) {
+        try {
+          app.setLoginItemSettings({ openAtLogin: false, path: process.execPath, args: [appRoot] });
+        } catch {}
+        if (useLauncher) {
+          try {
+            app.setLoginItemSettings({ openAtLogin: false, path: launcherExe });
+          } catch {}
+        }
+        return;
+      }
+
+      if (useLauncher) {
+        app.setLoginItemSettings({ openAtLogin: true, path: launcherExe });
+      } else {
+        app.setLoginItemSettings({ openAtLogin: true, path: process.execPath, args: [appRoot] });
+      }
+    } else if (process.platform === 'darwin') {
       if (app.isPackaged) {
         app.setLoginItemSettings({ openAtLogin: !!enabled, path: process.execPath });
       } else {
-        app.setLoginItemSettings({ openAtLogin: !!enabled });
+        app.setLoginItemSettings({ openAtLogin: !!enabled, path: process.execPath, args: [path.resolve(app.getAppPath())] });
       }
     }
   } catch (err) {
@@ -812,7 +844,12 @@ function createPetWindow() {
     y: startY,
     transparent: true,
     frame: false,
+    thickFrame: false,
     resizable: false,
+    minimizable: false,
+    maximizable: false,
+    fullscreenable: false,
+    autoHideMenuBar: true,
     skipTaskbar: true,
     hasShadow: false,
     icon: loadAppIcon(),
@@ -829,6 +866,10 @@ function createPetWindow() {
     petWindow.setAlwaysOnTop(true, 'screen-saver');
   }
   petWindow.setIgnoreMouseEvents(true, { forward: true });
+  petWindow.webContents.on('did-finish-load', () => {
+    petWindow?.webContents.setZoomFactor(1);
+    petWindow?.webContents.setVisualZoomLevelLimits(1, 1).catch(() => {});
+  });
   petWindow.loadFile(path.join(__dirname, 'renderer', 'index.html'));
 
   petWindow.on('moved', () => {
@@ -2074,7 +2115,10 @@ app.whenReady().then(async () => {
   store = createDockStore(userDataDir, bundledSamples);
   const initData = store.seedInitialSamplesIfEmpty();
   isWindowLocked = !!initData?.window?.isLocked;
-  if (app.isPackaged && typeof initData?.window?.openAtLogin === 'boolean') {
+  if (
+    process.env.DESKTOP_AZUR_SELF_CHECK !== '1' &&
+    typeof initData?.window?.openAtLogin === 'boolean'
+  ) {
     applyOpenAtLogin(initData.window.openAtLogin);
   }
   voiceService = new VoiceService(userDataDir, bundledDataDir);

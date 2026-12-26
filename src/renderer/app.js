@@ -16,6 +16,8 @@ const state = {
   dragStartScreenY: 0,
   lastScreenX: 0,
   lastScreenY: 0,
+  lastClientX: 0,
+  lastClientY: 0,
   bubbleTimer: null,
   bubbleToken: 0,
   currentAudio: null,
@@ -1230,8 +1232,8 @@ window.addEventListener('mousemove', (e) => {
     if ((e.buttons & 1) === 0) {
       resetInteractionState();
     } else {
-      const dx = e.screenX - state.lastScreenX;
-      const dy = e.screenY - state.lastScreenY;
+      const dx = e.clientX - state.lastClientX;
+      const dy = e.clientY - state.lastClientY;
       if (
         Math.abs(e.screenX - state.dragStartScreenX) > 14 ||
         Math.abs(e.screenY - state.dragStartScreenY) > 14
@@ -1240,6 +1242,8 @@ window.addEventListener('mousemove', (e) => {
       }
       state.lastScreenX = e.screenX;
       state.lastScreenY = e.screenY;
+      state.lastClientX = e.clientX;
+      state.lastClientY = e.clientY;
 
       if (state.dragMode === 'click-or-window' && state.dragMoved) {
         renderer.adapter?.onInteractUp?.(true);
@@ -1316,6 +1320,8 @@ window.addEventListener('mousedown', (e) => {
   state.dragStartScreenY = e.screenY;
   state.lastScreenX = e.screenX;
   state.lastScreenY = e.screenY;
+  state.lastClientX = e.clientX;
+  state.lastClientY = e.clientY;
   els.canvasMount.classList.add('dragging');
 });
 
@@ -1377,12 +1383,20 @@ els.canvasMount.addEventListener('dblclick', (e) => {
   openChat();
 });
 
+window.addEventListener(
+  'wheel',
+  (e) => {
+    if (e.ctrlKey) e.preventDefault();
+  },
+  { passive: false }
+);
+
 els.canvasMount.addEventListener(
   'wheel',
   (e) => {
     if (!e.ctrlKey) return;
-    if (!renderer.hitTest(e.clientX, e.clientY)) return;
     e.preventDefault();
+    if (!renderer.hitTest(e.clientX, e.clientY)) return;
     const delta = e.deltaY < 0 ? 0.08 : -0.08;
     state.scale = Math.min(3.5, Math.max(0.35, +(state.scale + delta).toFixed(2)));
     renderer.setScale(state.scale);
