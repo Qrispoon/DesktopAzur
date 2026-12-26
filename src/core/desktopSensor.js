@@ -87,10 +87,6 @@ public class DesktopSensorBridge {
             SetWindowLong(hWnd, GWL_STYLE, clean);
             SetWindowPos(hWnd, IntPtr.Zero, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
         }
-        try {
-            int ncPolicy = 1; // DWMNCRP_DISABLED: 禁止 DWM 绘制任何非客户区标题栏/边框
-            DwmSetWindowAttribute(hWnd, 2, ref ncPolicy, sizeof(int));
-        } catch {}
     }
 
     public static RECT GetActualRect(IntPtr hWnd) {

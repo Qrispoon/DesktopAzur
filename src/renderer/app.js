@@ -1137,6 +1137,13 @@ function toggleDisplayMode() {
   window.desktopAzur.setDisplayMode(next);
 }
 
+function syncWindowFocusable() {
+  const needsKeyboard =
+    !els.chatPanel.classList.contains('hidden') ||
+    (els.focusCustomPanel && !els.focusCustomPanel.classList.contains('hidden'));
+  window.desktopAzur.setFocusable?.(needsKeyboard);
+}
+
 function closePanels() {
   els.contextMenu.classList.add('hidden');
   els.menuDevToolsWrap?.classList.remove('open');
@@ -1145,12 +1152,14 @@ function closePanels() {
   els.cheatSheetPanel?.classList.add('hidden');
   els.focusCustomPanel?.classList.add('hidden');
   if (els.menuToggleCheatSheet) els.menuToggleCheatSheet.textContent = '📖 彩蛋秘籍';
+  syncWindowFocusable();
 }
 
 function openChat() {
   closePanels();
   els.chatPanel.classList.remove('hidden');
   setMouseIgnore(false, true);
+  syncWindowFocusable();
   els.chatInput.focus();
 }
 
@@ -1499,6 +1508,7 @@ els.contextMenu.addEventListener('mousedown', async (e) => {
     els.focusCustomMinutes.value = String(focusState.lastMinutes || 30);
     els.focusCustomPanel?.classList.remove('hidden');
     setMouseIgnore(false, true);
+    syncWindowFocusable();
     els.focusCustomMinutes?.focus();
     els.focusCustomMinutes?.select();
   } else if (action === 'focus-pause') {
@@ -1564,7 +1574,10 @@ els.chatForm.addEventListener('submit', async (e) => {
   }
 });
 
-els.chatClose.addEventListener('click', () => els.chatPanel.classList.add('hidden'));
+els.chatClose.addEventListener('click', () => {
+  els.chatPanel.classList.add('hidden');
+  syncWindowFocusable();
+});
 els.cheatSheetClose?.addEventListener('click', () => toggleCheatSheet(false));
 els.csToggleHitZones?.addEventListener('click', () => window.desktopAzur.toggleHitZones());
 els.csResetPose?.addEventListener('click', () => resetCurrentL2dPose());
@@ -1590,10 +1603,12 @@ els.focusCustomForm?.addEventListener('submit', (e) => {
   e.preventDefault();
   const mins = Number(els.focusCustomMinutes?.value) || 30;
   els.focusCustomPanel?.classList.add('hidden');
+  syncWindowFocusable();
   startFocus(mins);
 });
 els.focusCustomCancel?.addEventListener('click', () => {
   els.focusCustomPanel?.classList.add('hidden');
+  syncWindowFocusable();
 });
 els.cbClose?.addEventListener('click', (e) => {
   e.stopPropagation();

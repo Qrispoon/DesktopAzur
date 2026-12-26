@@ -862,6 +862,7 @@ function createPetWindow() {
     transparent: true,
     frame: false,
     thickFrame: false,
+    focusable: false,
     resizable: false,
     minimizable: false,
     maximizable: false,
@@ -1368,6 +1369,17 @@ function setupIpc() {
     if (!petWindow) return;
     if (ignore) petWindow.setIgnoreMouseEvents(true, { forward: true });
     else petWindow.setIgnoreMouseEvents(false);
+  });
+
+  ipcMain.on('window:set-focusable', (_e, focusable) => {
+    if (!petWindow || petWindow.isDestroyed()) return;
+    const next = !!focusable;
+    petWindow.setFocusable(next);
+    if (next) {
+      petWindow.focus();
+    } else {
+      stripPetCaption();
+    }
   });
 
   ipcMain.on('window:move-by', (_e, dx, dy) => {

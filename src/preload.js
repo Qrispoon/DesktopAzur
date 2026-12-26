@@ -7,6 +7,7 @@ contextBridge.exposeInMainWorld('desktopAzur', {
 
   // 桌宠窗口控制
   setIgnoreMouse: (ignore) => ipcRenderer.send('window:set-ignore-mouse', ignore),
+  setFocusable: (focusable) => ipcRenderer.send('window:set-focusable', focusable),
   moveBy: (dx, dy) => ipcRenderer.send('window:move-by', dx, dy),
   startDrag: (charRect) => ipcRenderer.send('window:drag-start', charRect),
   endDrag: (charRect) => ipcRenderer.send('window:drag-end', charRect),
