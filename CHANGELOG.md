@@ -21,8 +21,13 @@
   - 摸头来回轻抚触发 Live2D 柔和眯眼微表情与小爱心；拖拽拎起超过 0.5 秒触发慌张 `drag` 语音与反馈。
   - Windows GSMTC 系统媒体播放感知，放歌时柔和节奏晃头并飘出小音符。
   - 深夜（23:00–05:00）前台 IDE 检测与专属催睡吐槽；全屏游戏/应用自动进入临时勿扰。
+- **全链路高刷适配（60–240Hz）**：PixiJS 渲染 ticker 解除帧率上限（`maxFPS = 0`），主进程拖拽与窗口落回动画根据显示器 `displayFrequency` 动态计算刷新间隔。
+- **主目录轻量原生启动器**：新增 `scripts/build-launcher.js` 与 `npm run build-launcher`，使用系统自带 `csc.exe` 编译带应用图标的轻量 `DesktopAzur.exe` 启动器。
 
 ### Fixed
 - 修复 Q 版 Spine 默认待机动作因字母序误选 `normal` 而非 `stand` 的问题。
-- 修复 Q 版 Spine 包围盒估算与底边间距不足导致的下半身裁切问题，新增 `clampChibiBottomInStage()` 实时底边护栏及主进程启动工作区防沉底钳制。
+- 修复 Q 版 Spine 包围盒估算与底边间距不足导致的下半身裁切问题，新增 `clampChibiBottomInStage()` 实时底边护栏及主进程统一任务栏上方钳制 `clampPetBoundsAboveTaskbar()`。
+- 修复 Q 版动画播放后 `clampChibiBottomInStage()` 累积减法导致角色与按钮忽远忽近、位置漂移的问题，改为每帧从基准地平线平滑计算抬升量 `clampLiftY`。
 - 修复 Q 版单次动作（如 `dance` / `victory` / 互动点击）播到一半被状态机强行打断的问题，新增 `isOneShotPlaying()` 与 `playOneShotEmote()` 等待动作完整播放结束。
+- 修复窗口磁吸偷看在透明覆盖层与最大化/贴顶窗口下失效的问题，升级为 `top-edge` / `top-inner` 双模式磁吸并将预览胶囊移至角色头顶上方。
+- 修复播放 Q 版动画后底部「立绘 / Q版」切换按钮合成消失与位置偏移的问题，移除 `backdrop-filter` 并绑定稳定脚底基准点 `getAnchorFootPoint()`。

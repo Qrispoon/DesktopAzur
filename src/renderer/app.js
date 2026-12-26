@@ -50,6 +50,7 @@ const state = {
   musicNoteTimer: null,
   commissionToken: 0,
   commissionTimer: null,
+  lastTogglePos: null,
 };
 
 const focusState = {
@@ -119,6 +120,7 @@ const els = {
 
 const renderer = new window.RendererManager(els.canvasMount);
 window.__debugRenderer = renderer;
+renderer.onTick = () => positionModeToggleNearCharacter();
 
 function isPointOverInteractiveUI(clientX, clientY) {
   const interactiveEls = document.querySelectorAll('.ui-interactive:not(.hidden)');
@@ -191,6 +193,33 @@ function positionFocusPill() {
   els.focusPill.style.top = `${Math.round(top)}px`;
 }
 
+function positionModeToggleNearCharacter() {
+  if (!els.modeToggleBtn) return;
+  const anchor = renderer.getAnchorFootPoint();
+  const bounds = anchor ? null : renderer.getBounds();
+  const btnW = els.modeToggleBtn.offsetWidth || 68;
+  const btnH = els.modeToggleBtn.offsetHeight || 26;
+  let left;
+  let top;
+  if (anchor && Number.isFinite(anchor.x) && Number.isFinite(anchor.y)) {
+    left = Math.round(Math.max(btnW / 2 + 10, Math.min(anchor.x, window.innerWidth - btnW / 2 - 10)));
+    top = Math.round(Math.max(8, Math.min(anchor.y + 8, window.innerHeight - btnH - 8)));
+  } else if (bounds && bounds.width > 10 && bounds.height > 10) {
+    const centerX = bounds.x + bounds.width / 2;
+    left = Math.round(Math.max(btnW / 2 + 10, Math.min(centerX, window.innerWidth - btnW / 2 - 10)));
+    top = Math.round(Math.max(8, Math.min(bounds.y + bounds.height + 6, window.innerHeight - btnH - 8)));
+  } else {
+    left = Math.round(window.innerWidth / 2);
+    top = Math.round(Math.max(8, window.innerHeight - btnH - 8));
+  }
+  if (state.lastTogglePos && state.lastTogglePos.left === left && state.lastTogglePos.top === top) {
+    return;
+  }
+  state.lastTogglePos = { left, top };
+  els.modeToggleBtn.style.left = `${left}px`;
+  els.modeToggleBtn.style.top = `${top}px`;
+}
+
 function positionBubbleNearCharacter() {
   positionFocusPill();
   const bounds = renderer.getBounds();
@@ -208,6 +237,7 @@ function positionBubbleNearCharacter() {
   const top = Math.max(10, Math.min(baseTop, window.innerHeight - bubbleH - 20));
   els.bubble.style.left = `${Math.round(left)}px`;
   els.bubble.style.top = `${Math.round(top)}px`;
+  positionModeToggleNearCharacter();
 }
 
 function clearBubbleActions() {
@@ -933,6 +963,8 @@ async function syncState(nextState, isFirstLoad = false) {
       renderer.setFocusMode(focusState.active);
       positionBubbleNearCharacter();
       positionCommissionBanner();
+      positionModeToggleNearCharacter();
+      requestAnimationFrame(positionModeToggleNearCharacter);
       if (state.showHitZones) renderHitZoneOverlay();
       state.ignoreMouse = null;
 
@@ -1137,6 +1169,9 @@ function updateHitAndHover(clientX, clientY) {
   const overChar = !overUI && renderer.hitTest(clientX, clientY);
   setMouseIgnore(!(overUI || overChar));
   els.modeToggleBtn.classList.toggle('visible', overChar || overUI);
+  if (overChar || overUI) {
+    positionModeToggleNearCharacter();
+  }
 
   if (
     overChar &&
@@ -1180,6 +1215,7 @@ window.addEventListener('resize', () => {
   renderer.resize(window.innerWidth, window.innerHeight);
   if (!els.bubble.classList.contains('hidden')) positionBubbleNearCharacter();
   if (!els.commissionBanner?.classList.contains('hidden')) positionCommissionBanner();
+  positionModeToggleNearCharacter();
   if (state.showHitZones) renderHitZoneOverlay();
 });
 
@@ -1213,6 +1249,7 @@ window.addEventListener('mousemove', (e) => {
       if (state.dragMode === 'offset') {
         renderer.addOffset(dx, dy);
         if (!els.bubble.classList.contains('hidden')) positionBubbleNearCharacter();
+        positionModeToggleNearCharacter();
       } else if (state.dragMode === 'interact') {
         renderer.adapter?.onInteractMove?.(e.clientX, e.clientY);
       } else if (state.dragMode === 'window' && state.dragMoved && !state.nativeDragging) {
@@ -1350,6 +1387,7 @@ els.canvasMount.addEventListener(
     state.scale = Math.min(3.5, Math.max(0.35, +(state.scale + delta).toFixed(2)));
     renderer.setScale(state.scale);
     if (!els.bubble.classList.contains('hidden')) positionBubbleNearCharacter();
+    positionModeToggleNearCharacter();
     if (state.showHitZones) renderHitZoneOverlay();
     window.desktopAzur.saveScale(state.scale);
   },
@@ -1653,10 +1691,14 @@ window.desktopAzur.onDesktopContext?.((ctx) => {
 window.desktopAzur.onSnapPreview?.((info) => {
   if (!els.snapHint) return;
   if (info?.active && state.nativeDragging) {
+    const shortTitle = String(info.title || '').trim().slice(0, 14);
+    els.snapHint.textContent = shortTitle
+      ? `🧲 松手趴在「${shortTitle}」顶边`
+      : '🧲 松手即可趴在窗口顶边';
     const b = renderer.getBounds();
     if (b) {
-      const cx = Math.max(90, Math.min(b.x + b.width / 2, window.innerWidth - 90));
-      const top = Math.max(8, Math.min(b.y + b.height + 6, window.innerHeight - 34));
+      const cx = Math.max(100, Math.min(b.x + b.width / 2, window.innerWidth - 100));
+      const top = Math.max(8, Math.min(b.y - 34, window.innerHeight - 34));
       els.snapHint.style.left = `${Math.round(cx)}px`;
       els.snapHint.style.top = `${Math.round(top)}px`;
     }
@@ -1671,6 +1713,7 @@ window.desktopAzur.onDockState?.((info) => {
   els.snapHint?.classList.add('hidden');
   if (!els.bubble.classList.contains('hidden')) positionBubbleNearCharacter();
   if (!els.commissionBanner?.classList.contains('hidden')) positionCommissionBanner();
+  positionModeToggleNearCharacter();
   if (state.docked && !isEffectiveDnd() && !focusState.active && els.bubble.classList.contains('hidden')) {
     showBubble('趴好啦，让我悄悄看看你在忙什么~', 2600);
   }

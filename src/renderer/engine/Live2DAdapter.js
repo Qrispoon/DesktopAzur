@@ -1907,6 +1907,13 @@ window.Live2DAdapter = class Live2DAdapter {
     return this.model ? this.model.getBounds() : null;
   }
 
+  getAnchorFootPoint() {
+    return {
+      x: this.stageWidth / 2 + this.offsetX,
+      y: this.stageHeight - 10 + this.offsetY,
+    };
+  }
+
   exportL2dState() {
     const params = {};
     for (const drag of this.drags) {

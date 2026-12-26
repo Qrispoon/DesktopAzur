@@ -26,6 +26,8 @@ window.RendererManager = class RendererManager {
       preserveDrawingBuffer: true,
       powerPreference: 'high-performance',
     });
+    this.app.ticker.maxFPS = 0;
+    this.app.ticker.minFPS = 10;
     this.app.view.style.width = '100%';
     this.app.view.style.height = '100%';
     this.app.view.style.display = 'block';
@@ -37,10 +39,14 @@ window.RendererManager = class RendererManager {
     this.scale = 1;
     this.offsetX = 0;
     this.offsetY = 0;
+    this.onTick = null;
 
     this.app.ticker.add(() => {
       if (this.adapter && typeof this.adapter.update === 'function') {
         this.adapter.update(this.app.ticker.deltaMS);
+      }
+      if (typeof this.onTick === 'function') {
+        this.onTick();
       }
     });
   }
@@ -174,6 +180,10 @@ window.RendererManager = class RendererManager {
 
   getBounds() {
     return this.adapter?.getBounds?.() || null;
+  }
+
+  getAnchorFootPoint() {
+    return this.adapter?.getAnchorFootPoint?.() || null;
   }
 
   getHitZonesOverlay() {

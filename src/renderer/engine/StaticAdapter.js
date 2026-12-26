@@ -435,6 +435,14 @@ window.StaticAdapter = class StaticAdapter {
     };
   }
 
+  getAnchorFootPoint() {
+    const bottomPad = this.isChibi ? 46 : 14;
+    return {
+      x: this.stageWidth / 2 + this.offsetX + (this.isChibi ? this.roamX : 0),
+      y: this.stageHeight - bottomPad + this.offsetY,
+    };
+  }
+
   getInspector() {
     return {
       mode: this.isChibi ? 'chibi' : 'static',

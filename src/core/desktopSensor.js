@@ -174,7 +174,9 @@ public class DesktopSensorBridge {
             int exStyle = GetWindowLong(hWnd, -20);
             bool isTool = (exStyle & 0x00000080) != 0;
             bool isApp = (exStyle & 0x00040000) != 0;
-            if (isTool && !isApp) return true;
+            bool isTransparent = (exStyle & 0x00000020) != 0;
+            bool isNoActivate = (exStyle & 0x08000000) != 0;
+            if ((isTool && !isApp) || isTransparent || isNoActivate) return true;
 
             string title = GetTitle(hWnd);
             if (string.IsNullOrWhiteSpace(title)) return true;

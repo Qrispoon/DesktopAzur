@@ -210,9 +210,10 @@ function findDockCandidate(winBounds, rawCharRect) {
   if (!winBounds || !latestDipWindows.length) return null;
   const cr = normalizeCharRect(rawCharRect, winBounds);
   const charCenterX = winBounds.x + cr.x + cr.width / 2;
+  const charTopY = winBounds.y + cr.y;
   const charFootY = winBounds.y + cr.y + cr.height;
-  const minTopRoom = Math.min(95, Math.round(cr.height * 0.5));
 
+  let best = null;
   for (let i = 0; i < latestDipWindows.length; i++) {
     const w = latestDipWindows[i];
     if (!w || w.isFullscreen || w.width < 200 || w.height < 100) continue;
@@ -222,13 +223,30 @@ function findDockCandidate(winBounds, rawCharRect) {
     } catch {
       work = screen.getPrimaryDisplay().workArea;
     }
-    if (w.y < work.y + minTopRoom) continue;
-    if (charCenterX < w.x + 24 || charCenterX > w.x + w.width - 24) continue;
-    if (Math.abs(charFootY - w.y) > 38) continue;
-    if (isPointCoveredAbove(charCenterX, w.y + 10, i)) continue;
-    return { win: w, charRect: cr };
+    if (charCenterX < w.x + 16 || charCenterX > w.x + w.width - 16) continue;
+    if (isPointCoveredAbove(charCenterX, w.y + 8, i)) continue;
+
+    if (w.y >= work.y + 42) {
+      const footDiff = charFootY - w.y;
+      const hitTopEdge =
+        Math.abs(footDiff) <= 72 ||
+        (charTopY <= w.y + 18 && footDiff >= -48 && footDiff <= 115);
+      if (hitTopEdge) {
+        const dist = Math.abs(footDiff);
+        if (!best || dist < best.dist) {
+          best = { win: w, mode: 'top-edge', work, dist };
+        }
+      }
+    } else if (charTopY <= work.y + 52) {
+      const dist = Math.abs(charTopY - (work.y + 8));
+      if (!best || dist < best.dist) {
+        best = { win: w, mode: 'top-inner', work, dist };
+      }
+    }
   }
-  return null;
+
+  if (!best) return null;
+  return { win: best.win, charRect: cr, mode: best.mode, work: best.work };
 }
 
 function sendSnapPreview(active, title = '') {
@@ -238,27 +256,60 @@ function sendSnapPreview(active, title = '') {
   petWindow?.webContents.send('pet:snap-preview', { active: !!active, title });
 }
 
-function applySnapToWindow(win, winBounds, charRect) {
-  if (!petWindow || petWindow.isDestroyed() || !win) return false;
-  const cr = normalizeCharRect(charRect, winBounds);
-  const charCenterOffsetX = cr.x + cr.width / 2;
-  const charFootOffsetY = cr.y + cr.height;
-  const minX = Math.round(win.x + 20 - charCenterOffsetX);
-  const maxX = Math.round(win.x + win.width - 20 - charCenterOffsetX);
-  const targetX = maxX >= minX ? Math.max(minX, Math.min(winBounds.x, maxX)) : Math.round(win.x + win.width / 2 - charCenterOffsetX);
-  const targetY = Math.round(win.y - charFootOffsetY + 5);
+function getDisplayFrameIntervalMs(bounds) {
+  try {
+    const disp = bounds ? screen.getDisplayMatching(bounds) : screen.getPrimaryDisplay();
+    const hz = Math.max(60, Math.min(240, Number(disp?.displayFrequency) || 60));
+    return Math.max(4, Math.floor(1000 / hz));
+  } catch {
+    return 16;
+  }
+}
 
-  petWindow.setBounds({
+function clampPetBoundsAboveTaskbar(bounds) {
+  if (!bounds) return bounds;
+  let work = null;
+  try {
+    work = screen.getDisplayMatching(bounds).workArea;
+  } catch {
+    work = screen.getPrimaryDisplay().workArea;
+  }
+  const maxY = Math.round(work.y + work.height - bounds.height);
+  return {
+    ...bounds,
+    y: Math.min(Math.round(bounds.y), maxY),
+  };
+}
+
+function applySnapToWindow(cand, winBounds) {
+  if (!petWindow || petWindow.isDestroyed() || !cand?.win) return false;
+  const { win, mode = 'top-edge', work = null } = cand;
+  const cr = normalizeCharRect(cand.charRect, winBounds);
+  const charCenterOffsetX = cr.x + cr.width / 2;
+  const charTopOffsetY = cr.y;
+  const charFootOffsetY = cr.y + cr.height;
+  const minX = Math.round(win.x + 16 - charCenterOffsetX);
+  const maxX = Math.round(win.x + win.width - 16 - charCenterOffsetX);
+  const targetX = maxX >= minX ? Math.max(minX, Math.min(winBounds.x, maxX)) : Math.round(win.x + win.width / 2 - charCenterOffsetX);
+  const targetY =
+    mode === 'top-inner'
+      ? Math.round((work?.y ?? 0) + 8 - charTopOffsetY)
+      : Math.round(win.y - charFootOffsetY + 6);
+
+  const clampedBounds = clampPetBoundsAboveTaskbar({
     x: targetX,
     y: targetY,
     width: winBounds.width,
     height: winBounds.height,
   });
+  petWindow.setBounds(clampedBounds);
 
   dockedTarget = {
     hwnd: win.hwnd,
-    offsetFromWinLeft: targetX - win.x,
+    mode,
+    offsetFromWinLeft: clampedBounds.x - win.x,
     charCenterOffsetX,
+    charTopOffsetY,
     charFootOffsetY,
     title: win.title,
     proc: win.proc,
@@ -266,13 +317,14 @@ function applySnapToWindow(win, winBounds, charRect) {
   desktopSensor?.setFastMode(true);
   petWindow.webContents.send('pet:dock-state', {
     docked: true,
+    mode,
     title: win.title,
     proc: win.proc,
   });
 
   const cur = store.load();
-  cur.window.x = targetX;
-  cur.window.y = targetY;
+  cur.window.x = clampedBounds.x;
+  cur.window.y = clampedBounds.y;
   store.save(cur);
   return true;
 }
@@ -293,7 +345,7 @@ function clearDockedTarget(animateFall = false) {
     const startBounds = petWindow.getBounds();
     const disp = screen.getDisplayMatching(startBounds);
     const work = disp.workArea;
-    const destY = Math.round(work.y + work.height - startBounds.height - 6);
+    const destY = Math.round(work.y + work.height - startBounds.height);
     if (startBounds.y < destY - 8) {
       const startY = startBounds.y;
       const startX = Math.max(work.x, Math.min(startBounds.x, work.x + work.width - startBounds.width));
@@ -322,7 +374,7 @@ function clearDockedTarget(animateFall = false) {
           cur.window.y = destY;
           store.save(cur);
         }
-      }, 16);
+      }, getDisplayFrameIntervalMs(startBounds));
     }
   }
 }
@@ -365,23 +417,30 @@ function handleDesktopSample(raw) {
     } catch {
       work = screen.getPrimaryDisplay().workArea;
     }
-    if (targetWin.y < work.y + 32) {
-      clearDockedTarget(true);
-      return;
+    if (dockedTarget.mode === 'top-edge' && targetWin.y < work.y + 42) {
+      dockedTarget.mode = 'top-inner';
+    } else if (dockedTarget.mode === 'top-inner' && targetWin.y >= work.y + 56) {
+      dockedTarget.mode = 'top-edge';
     }
     const curBounds = petWindow.getBounds();
-    const minX = Math.round(targetWin.x + 20 - dockedTarget.charCenterOffsetX);
-    const maxX = Math.round(targetWin.x + targetWin.width - 20 - dockedTarget.charCenterOffsetX);
+    const minX = Math.round(targetWin.x + 16 - dockedTarget.charCenterOffsetX);
+    const maxX = Math.round(targetWin.x + targetWin.width - 16 - dockedTarget.charCenterOffsetX);
     const rawX = Math.round(targetWin.x + dockedTarget.offsetFromWinLeft);
     const nextX = maxX >= minX ? Math.max(minX, Math.min(rawX, maxX)) : Math.round(targetWin.x + targetWin.width / 2 - dockedTarget.charCenterOffsetX);
-    const nextY = Math.round(targetWin.y - dockedTarget.charFootOffsetY + 5);
+    const nextY =
+      dockedTarget.mode === 'top-inner'
+        ? Math.round(work.y + 8 - (dockedTarget.charTopOffsetY ?? 0))
+        : Math.round(targetWin.y - dockedTarget.charFootOffsetY + 6);
     if (Math.abs(nextX - curBounds.x) > 1 || Math.abs(nextY - curBounds.y) > 1) {
-      petWindow.setBounds({
+      const clampedBounds = clampPetBoundsAboveTaskbar({
         x: nextX,
         y: nextY,
         width: curBounds.width,
         height: curBounds.height,
       });
+      if (Math.abs(clampedBounds.x - curBounds.x) > 1 || Math.abs(clampedBounds.y - curBounds.y) > 1) {
+        petWindow.setBounds(clampedBounds);
+      }
     }
   }
 }
@@ -408,7 +467,7 @@ function computePetWindowBoundsForScale(scale, curBounds = null, display = null)
   let nx = oldX - Math.round((targetW - oldW) / 2);
   let ny = oldY - (targetH - oldH);
   nx = Math.max(work.x - Math.round(targetW * 0.25), Math.min(nx, work.x + work.width - Math.round(targetW * 0.35)));
-  ny = Math.max(work.y, Math.min(ny, work.y + work.height - Math.round(targetH * 0.35)));
+  ny = Math.max(work.y, Math.min(ny, work.y + work.height - targetH));
   return { x: nx, y: ny, width: targetW, height: targetH };
 }
 
@@ -736,17 +795,13 @@ function createPetWindow() {
   const winW = initSize.width;
   const winH = initSize.height;
   const startX = typeof data.window.x === 'number' ? data.window.x : workX + workW - winW - 12;
-  let startY = typeof data.window.y === 'number' ? data.window.y : workY + workH - winH - 6;
-  try {
-    const targetWork = screen.getDisplayMatching({ x: startX, y: startY, width: winW, height: winH }).workArea;
-    if (startY + winH > targetWork.y + targetWork.height) {
-      startY = Math.max(targetWork.y, targetWork.y + targetWork.height - winH - 6);
-    }
-  } catch {
-    if (startY + winH > workY + workH) {
-      startY = Math.max(workY, workY + workH - winH - 6);
-    }
-  }
+  const rawStartY = typeof data.window.y === 'number' ? data.window.y : workY + workH - winH;
+  const startY = clampPetBoundsAboveTaskbar({
+    x: startX,
+    y: rawStartY,
+    width: winW,
+    height: winH,
+  }).y;
 
   petWindow = new BrowserWindow({
     width: winW,
@@ -1250,8 +1305,14 @@ function setupIpc() {
 
   ipcMain.on('window:move-by', (_e, dx, dy) => {
     if (!petWindow || isWindowLocked) return;
-    const [x, y] = petWindow.getPosition();
-    petWindow.setPosition(Math.round(x + dx), Math.round(y + dy));
+    const b = petWindow.getBounds();
+    const clamped = clampPetBoundsAboveTaskbar({
+      x: Math.round(b.x + dx),
+      y: Math.round(b.y + dy),
+      width: b.width,
+      height: b.height,
+    });
+    petWindow.setPosition(clamped.x, clamped.y);
   });
 
   ipcMain.on('window:drag-start', (_e, charRect) => {
@@ -1264,6 +1325,7 @@ function setupIpc() {
     dragStartCursor = screen.getCursorScreenPoint();
     dragStartBounds = petWindow.getBounds();
     desktopSensor?.setFastMode(true);
+    desktopSensor?.pollNow(false);
     dragTimer = setInterval(() => {
       if (!petWindow || petWindow.isDestroyed() || isWindowLocked || !dragStartCursor || !dragStartBounds) {
         stopWindowDrag(false);
@@ -1272,25 +1334,25 @@ function setupIpc() {
       const cur = screen.getCursorScreenPoint();
       const nx = Math.round(dragStartBounds.x + (cur.x - dragStartCursor.x));
       const ny = Math.round(dragStartBounds.y + (cur.y - dragStartCursor.y));
-      const nextBounds = {
+      const nextBounds = clampPetBoundsAboveTaskbar({
         x: nx,
         y: ny,
         width: dragStartBounds.width,
         height: dragStartBounds.height,
-      };
+      });
       petWindow.setBounds(nextBounds);
       const cand = findDockCandidate(nextBounds, dragCharRect);
       sendSnapPreview(!!cand, cand?.win?.title || cand?.win?.proc || '');
-    }, 16);
+    }, getDisplayFrameIntervalMs(dragStartBounds));
   });
 
   ipcMain.on('window:drag-end', (_e, charRect) => {
-    if (charRect) dragCharRect = charRect;
+    const stableCharRect = dragCharRect || charRect || null;
     const finalBounds = petWindow && !petWindow.isDestroyed() ? petWindow.getBounds() : null;
-    const cand = finalBounds ? findDockCandidate(finalBounds, dragCharRect) : null;
+    const cand = finalBounds ? findDockCandidate(finalBounds, stableCharRect) : null;
     stopWindowDrag(!cand);
     if (cand && finalBounds) {
-      applySnapToWindow(cand.win, finalBounds, cand.charRect);
+      applySnapToWindow(cand, finalBounds);
     }
     dragCharRect = null;
   });

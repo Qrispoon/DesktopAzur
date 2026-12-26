@@ -30,6 +30,7 @@ window.SpineAdapter = class SpineAdapter {
     this.musicMode = false;
     this.musicElapsed = 0;
     this.patEnjoyTimer = 0;
+    this.clampLiftY = 0;
   }
 
   async load(skelUrl, options = {}) {
@@ -96,18 +97,38 @@ window.SpineAdapter = class SpineAdapter {
 
     this.applyTransform();
     this.container.addChild(spineObj);
-    this.clampChibiBottomInStage();
+    this.clampChibiBottomInStage(this.baseScale * this.userScale, 0);
   }
 
-  clampChibiBottomInStage() {
-    if (!this.isChibi || !this.spineObj || this.offsetY !== 0) return;
-    const wb = this.spineObj.getBounds();
-    if (!wb || wb.height <= 10) return;
-    const limitY = this.stageHeight - 40;
-    if (wb.y + wb.height > limitY) {
-      const delta = wb.y + wb.height - limitY;
-      this.spineObj.y -= Math.min(delta, 220);
+  getChibiBaseY(scaleY) {
+    const bottomY = this.localBounds ? this.localBounds.y + this.localBounds.height : 0;
+    const bottomPad = this.isChibi ? 54 : 14;
+    return this.stageHeight - bottomPad - bottomY * scaleY + this.offsetY;
+  }
+
+  clampChibiBottomInStage(scaleY, dt = 0) {
+    if (!this.spineObj) return;
+    const baseY = this.getChibiBaseY(scaleY);
+    this.spineObj.y = baseY;
+    if (!this.isChibi || this.offsetY !== 0) {
+      this.clampLiftY = 0;
+      return;
     }
+    const wb = this.spineObj.getBounds();
+    const limitY = this.stageHeight - 40;
+    const neededLift =
+      wb && wb.height > 10 && wb.y + wb.height > limitY
+        ? Math.min(wb.y + wb.height - limitY, 120)
+        : 0;
+    if (dt > 0) {
+      const rate = neededLift > this.clampLiftY ? 18 : 10;
+      const factor = Math.min(1, dt * rate);
+      this.clampLiftY += (neededLift - this.clampLiftY) * factor;
+      if (Math.abs(neededLift - this.clampLiftY) < 0.25) this.clampLiftY = neededLift;
+    } else {
+      this.clampLiftY = neededLift;
+    }
+    this.spineObj.y = baseY - this.clampLiftY;
   }
 
   applyTransform() {
@@ -115,14 +136,10 @@ window.SpineAdapter = class SpineAdapter {
     const s = this.baseScale * this.userScale;
     this.spineObj.scale.set(this.isChibi ? s * this.facing : s, s);
     const centerX = this.localBounds.x + this.localBounds.width / 2;
-    const bottomY = this.localBounds.y + this.localBounds.height;
-    const bottomPad = this.isChibi ? 54 : 14;
     const rx = this.isChibi ? this.roamX : 0;
-    this.spineObj.position.set(
-      this.stageWidth / 2 - centerX * s * (this.isChibi ? this.facing : 1) + this.offsetX + rx,
-      this.stageHeight - bottomPad - bottomY * s + this.offsetY
-    );
-    this.clampChibiBottomInStage();
+    this.spineObj.x =
+      this.stageWidth / 2 - centerX * s * (this.isChibi ? this.facing : 1) + this.offsetX + rx;
+    this.clampChibiBottomInStage(s, 0);
   }
 
   findAnim(keywords) {
@@ -336,6 +353,7 @@ window.SpineAdapter = class SpineAdapter {
       if (this.patEnjoyTimer <= 0 && !this.musicMode) {
         this.spineObj.rotation = 0;
       }
+      this.clampChibiBottomInStage(this.baseScale * this.userScale, dt);
     } else if (this.musicMode && this.chibiState !== 'drag' && this.chibiState !== 'walk') {
       const s = this.baseScale * this.userScale;
       const sway = Math.sin(this.musicElapsed * 5.2) * (this.isChibi ? 0.048 : 0.018);
@@ -343,17 +361,12 @@ window.SpineAdapter = class SpineAdapter {
       const sy = s * bounce;
       this.spineObj.rotation = sway;
       this.spineObj.scale.set(this.isChibi ? s * this.facing : s, sy);
-      if (this.localBounds) {
-        const bottomY = this.localBounds.y + this.localBounds.height;
-        const bottomPad = this.isChibi ? 54 : 14;
-        this.spineObj.y = this.stageHeight - bottomPad - bottomY * sy + this.offsetY;
-      }
-      this.clampChibiBottomInStage();
+      this.clampChibiBottomInStage(sy, dt);
     } else if (this.spineObj.rotation !== 0) {
       this.spineObj.rotation = 0;
       this.applyTransform();
     } else {
-      this.clampChibiBottomInStage();
+      this.clampChibiBottomInStage(this.baseScale * this.userScale, dt);
     }
 
     if (!this.isChibi || this.chibiState === 'drag' || this.focusMode || this.docked) return;
@@ -470,6 +483,14 @@ window.SpineAdapter = class SpineAdapter {
 
   getBounds() {
     return this.spineObj ? this.spineObj.getBounds() : null;
+  }
+
+  getAnchorFootPoint() {
+    const bottomPad = this.isChibi ? 54 : 14;
+    return {
+      x: this.stageWidth / 2 + this.offsetX + (this.isChibi ? this.roamX : 0),
+      y: this.stageHeight - bottomPad + this.offsetY,
+    };
   }
 
   getInspector() {
