@@ -1,6 +1,6 @@
 const fs = require('fs');
 const path = require('path');
-const { compileAllToDir } = require('./indexBuilder');
+const { compileAllToDir, isNpcStoryId } = require('./indexBuilder');
 
 const EIKANYA_SUBPATH = ['碧蓝航线 Azue Lane', 'Azue Lane(JP)'];
 
@@ -80,6 +80,7 @@ class SupplyService {
   }
 
   matchesFilter(item, { q, faction, shipType, rarity, type }) {
+    if (item.type === 'static' && isNpcStoryId(item.gid, item.voiceSkinId)) return false;
     if (type && type !== 'all' && item.type !== type) return false;
     if (faction && faction !== 'all' && item.faction !== faction) return false;
     if (shipType && shipType !== 'all') {

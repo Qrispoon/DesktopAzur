@@ -156,6 +156,12 @@ async function fetchGithubTreeDirs(treeUrl, timeoutMs = 20000) {
   }
 }
 
+function isNpcStoryId(gid, skinId) {
+  const g = Number(gid);
+  const s = Number(skinId);
+  return (g >= 900000 && g < 901000) || (s >= 900000 && s < 901000);
+}
+
 function resolveNameCodes(text, nameCodeMap) {
   if (!text) return '';
   return String(text).replace(/\{namecode:(\d+)\}/g, (_m, id) => {
@@ -209,7 +215,7 @@ function buildSupplyIndexData({
   }
 
   const tplValues = Object.values(cnSkinTemplate || {}).filter(
-    (x) => x && typeof x === 'object' && x.id && x.ship_group
+    (x) => x && typeof x === 'object' && x.id && x.ship_group && !isNpcStoryId(x.ship_group, x.id)
   );
   for (const sk of tplValues) {
     if (Number(sk.id) % 10 !== 0) continue;
@@ -255,6 +261,22 @@ function buildSupplyIndexData({
     };
     skinIdToSkin.set(skinId, info);
     if (painting) paintingToSkin.set(painting, info);
+  }
+
+  // 同舰娘下双形态同名皮肤（如 317021/317022、805033/805034）自动加「· 形态2」后缀，避免误认重复
+  const byGidAndName = new Map();
+  for (const info of skinIdToSkin.values()) {
+    if (!info.gid || !info.skinName || info.skinName === '默认') continue;
+    const key = `${info.gid}::${info.skinName}`;
+    if (!byGidAndName.has(key)) byGidAndName.set(key, []);
+    byGidAndName.get(key).push(info);
+  }
+  for (const group of byGidAndName.values()) {
+    if (group.length < 2) continue;
+    group.sort((a, b) => (Number(a.skinId) || 0) - (Number(b.skinId) || 0));
+    group.forEach((info, idx) => {
+      if (idx > 0) info.skinName = `${info.skinName} · 形态${idx + 1}`;
+    });
   }
 
   const lookupByPainting = (key = '') => {
@@ -315,7 +337,7 @@ function buildSupplyIndexData({
     const cat = findCatalogEntry(chShip, chSkin, folder);
     const enSkin = cnSkin?.skinId ? staticById.get(cnSkin.skinId) : null;
     const catTag = cat?.type && cat.type !== 'L2D' ? ` · ${cat.type}` : '';
-    const coverUrl = enSkin?.painting || enSkin?.icon || cat?.artworkSource || '';
+    const coverUrl = enSkin?.icon || enSkin?.painting || cat?.artworkSource || '';
     const skinId = cnSkin?.skinId ? `l2d_${cnSkin.skinId}` : `l2d_${folder}`;
     if (seenL2d.has(skinId)) continue;
     seenL2d.add(skinId);
@@ -359,7 +381,7 @@ function buildSupplyIndexData({
       const chShip = cnSkin?.shipName || chShipFallback;
       const chSkin = cnSkin?.skinName || skinVal.chName || skinKey;
       const enSkin = cnSkin?.skinId ? staticById.get(cnSkin.skinId) : null;
-      const coverUrl = enSkin?.painting || enSkin?.icon || '';
+      const coverUrl = enSkin?.icon || enSkin?.painting || '';
 
       items.push({
         supplyId: `spine:${shipKey}:${skinKey}`,
@@ -394,11 +416,12 @@ function buildSupplyIndexData({
     }
   }
 
-  // 3. Static 原画（强制优先 s.painting 完整有脸）
+  // 3. Static 原画（强制优先 s.painting 完整有脸，过滤 900000~900999 剧情 NPC 占位立绘）
   for (const s of staticList || []) {
     if (!s?.painting && !s?.painting_n) continue;
     const sid = String(s.id);
     const gid = String(s.gid || '');
+    if (isNpcStoryId(gid, sid)) continue;
     const cnSkin = skinIdToSkin.get(sid);
     const cnShip = gidToShip.get(gid);
     const chShip = cnSkin?.shipName || cnShip?.shipName || s.name || `舰娘 #${gid}`;
@@ -429,6 +452,25 @@ function buildSupplyIndexData({
       },
     });
     staticCount++;
+  }
+
+  // 兜底：对尚未进入国服表、使用国际服英文分类名（如 Bunny Girl）的同舰娘双形态皮肤也补上「· 形态2」后缀
+  const fallbackDupMap = new Map();
+  for (const it of items) {
+    if (!it.shipId || !it.skinName || it.skinName === '默认' || it.skinName.includes('· 形态')) continue;
+    const key = `${it.type}::${it.shipId}::${it.skinName}`;
+    if (!fallbackDupMap.has(key)) fallbackDupMap.set(key, []);
+    fallbackDupMap.get(key).push(it);
+  }
+  for (const list of fallbackDupMap.values()) {
+    const uniqueSids = [...new Set(list.map((x) => x.voiceSkinId || x.skinId))];
+    if (uniqueSids.length < 2) continue;
+    list.sort((a, b) => (Number(a.voiceSkinId) || 0) - (Number(b.voiceSkinId) || 0));
+    list.forEach((it, idx) => {
+      if (idx > 0) {
+        it.skinName = `${it.skinName} · 形态${idx + 1}`;
+      }
+    });
   }
 
   return {
@@ -706,6 +748,7 @@ async function compileAllToDir(outDir, fallbackCacheDir = '') {
 }
 
 module.exports = {
+  isNpcStoryId,
   buildSupplyIndexData,
   buildVoicesIndexData,
   buildL2dRulesIndexData,
