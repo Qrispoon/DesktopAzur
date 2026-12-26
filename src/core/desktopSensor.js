@@ -1,5 +1,8 @@
 const { spawn } = require('child_process');
 const { EventEmitter } = require('events');
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
 
 const PS_SCRIPT = String.raw`
 $ProgressPreference = 'SilentlyContinue'
@@ -37,12 +40,15 @@ public class DesktopSensorBridge {
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern int GetClassName(IntPtr hWnd, StringBuilder lpClassName, int nMaxCount);
     [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint lpdwProcessId);
     [DllImport("user32.dll")] public static extern int GetWindowLong(IntPtr hWnd, int nIndex);
+    [DllImport("user32.dll")] public static extern int SetWindowLong(IntPtr hWnd, int nIndex, int dwNewLong);
+    [DllImport("user32.dll")] public static extern bool SetWindowPos(IntPtr hWnd, IntPtr hWndInsertAfter, int X, int Y, int cx, int cy, uint uFlags);
     [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr hWnd, out RECT lpRect);
     [DllImport("user32.dll")] public static extern IntPtr MonitorFromWindow(IntPtr hwnd, uint dwFlags);
     [DllImport("user32.dll")] public static extern bool GetMonitorInfo(IntPtr hMonitor, ref MONITORINFO lpmi);
     [DllImport("user32.dll")] public static extern bool SetProcessDpiAwarenessContext(IntPtr value);
     [DllImport("dwmapi.dll")] public static extern int DwmGetWindowAttribute(IntPtr hwnd, int dwAttribute, out RECT pvAttribute, int cbAttribute);
     [DllImport("dwmapi.dll")] public static extern int DwmGetWindowAttribute(IntPtr hwnd, int dwAttribute, out int pvAttribute, int cbAttribute);
+    [DllImport("dwmapi.dll")] public static extern int DwmSetWindowAttribute(IntPtr hwnd, int dwAttribute, ref int pvAttribute, int cbAttribute);
 
     private static readonly HashSet<string> ShellClasses = new HashSet<string>(StringComparer.OrdinalIgnoreCase) {
         "Progman", "WorkerW", "Shell_TrayWnd", "Shell_SecondaryTrayWnd",
@@ -55,6 +61,36 @@ public class DesktopSensorBridge {
 
     public static void InitDpi() {
         try { SetProcessDpiAwarenessContext(new IntPtr(-4)); } catch {}
+    }
+
+    public static void StripCaption(long hwndVal) {
+        IntPtr hWnd = new IntPtr(hwndVal);
+        if (hWnd == IntPtr.Zero) return;
+        const int GWL_STYLE = -16;
+        const int WS_CAPTION = 0x00C00000;
+        const int WS_THICKFRAME = 0x00040000;
+        const int WS_BORDER = 0x00800000;
+        const int WS_DLGFRAME = 0x00400000;
+        const int WS_SYSMENU = 0x00080000;
+        const int WS_MINIMIZEBOX = 0x00020000;
+        const int WS_MAXIMIZEBOX = 0x00010000;
+        const uint SWP_NOMOVE = 0x0002;
+        const uint SWP_NOSIZE = 0x0001;
+        const uint SWP_NOZORDER = 0x0004;
+        const uint SWP_NOACTIVATE = 0x0010;
+        const uint SWP_FRAMECHANGED = 0x0020;
+
+        int style = GetWindowLong(hWnd, GWL_STYLE);
+        int clean = style & ~(WS_CAPTION | WS_THICKFRAME | WS_BORDER | WS_DLGFRAME | WS_SYSMENU | WS_MINIMIZEBOX | WS_MAXIMIZEBOX);
+        clean |= unchecked((int)0x80000000);
+        if (clean != style) {
+            SetWindowLong(hWnd, GWL_STYLE, clean);
+            SetWindowPos(hWnd, IntPtr.Zero, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
+        }
+        try {
+            int ncPolicy = 1; // DWMNCRP_DISABLED: 禁止 DWM 绘制任何非客户区标题栏/边框
+            DwmSetWindowAttribute(hWnd, 2, ref ncPolicy, sizeof(int));
+        } catch {}
     }
 
     public static RECT GetActualRect(IntPtr hWnd) {
@@ -259,6 +295,13 @@ while ($true) {
     if ($null -eq $line) { break }
     $parts = $line.Trim().Split(' ')
     if ($parts[0] -eq 'EXIT') { break }
+    if ($parts[0] -eq 'STRIP' -and $parts.Length -ge 2) {
+        $targetHwnd = [long]0
+        if ([long]::TryParse($parts[1], [ref]$targetHwnd) -and $targetHwnd -gt 0) {
+            try { [DesktopSensorBridge]::StripCaption($targetHwnd) } catch {}
+        }
+        continue
+    }
     if ($parts[0] -eq 'POLL') {
         $selfPid = [uint32]0
         [uint32]::TryParse($parts[1], [ref]$selfPid) | Out-Null
@@ -290,6 +333,7 @@ class DesktopSensor extends EventEmitter {
     this.lastMediaAt = 0;
     this.buffer = '';
     this.restartCount = 0;
+    this.petHwnd = 0;
     this.snapshot = { fg: null, windows: [], media: { playing: false, source: '' } };
   }
 
@@ -307,10 +351,13 @@ class DesktopSensor extends EventEmitter {
     this.buffer = '';
 
     try {
-      const encoded = Buffer.from(PS_SCRIPT, 'utf16le').toString('base64');
+      if (!this.scriptPath || !fs.existsSync(this.scriptPath)) {
+        this.scriptPath = path.join(os.tmpdir(), `desktopazur_sensor_${process.pid}.ps1`);
+        fs.writeFileSync(this.scriptPath, '\uFEFF' + PS_SCRIPT, 'utf8');
+      }
       const child = spawn(
         'powershell.exe',
-        ['-NoProfile', '-NoLogo', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-EncodedCommand', encoded],
+        ['-NoProfile', '-NoLogo', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', this.scriptPath],
         {
           windowsHide: true,
           stdio: ['pipe', 'pipe', 'pipe'],
@@ -331,6 +378,7 @@ class DesktopSensor extends EventEmitter {
             if (msg.ready) {
               this.ready = true;
               this.restartCount = 0;
+              if (this.petHwnd > 0) this.stripWindowCaption(this.petHwnd);
               this.pollNow(true);
               this.scheduleNext();
             } else {
@@ -387,6 +435,16 @@ class DesktopSensor extends EventEmitter {
     }, intervalMs);
   }
 
+  stripWindowCaption(hwnd) {
+    const val = Number(hwnd) || 0;
+    if (val > 0) this.petHwnd = val;
+    const target = val > 0 ? val : this.petHwnd;
+    if (!target || !this.ready || !this.proc || this.proc.killed) return;
+    try {
+      this.proc.stdin.write(`STRIP ${target}\n`, 'utf8');
+    } catch {}
+  }
+
   pollNow(forceMedia = false) {
     if (!this.ready || !this.proc || this.proc.killed || this.inFlight) return;
     const now = Date.now();
@@ -416,6 +474,12 @@ class DesktopSensor extends EventEmitter {
         this.proc.kill();
       } catch {}
       this.proc = null;
+    }
+    if (this.scriptPath) {
+      try {
+        fs.unlinkSync(this.scriptPath);
+      } catch {}
+      this.scriptPath = '';
     }
   }
 }

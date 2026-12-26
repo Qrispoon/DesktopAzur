@@ -471,6 +471,22 @@ function computePetWindowBoundsForScale(scale, curBounds = null, display = null)
   return { x: nx, y: ny, width: targetW, height: targetH };
 }
 
+function getPetWindowHwnd() {
+  if (!petWindow || petWindow.isDestroyed() || process.platform !== 'win32') return 0;
+  try {
+    const buf = petWindow.getNativeWindowHandle();
+    if (!buf || !buf.length) return 0;
+    return buf.length >= 8 ? Number(buf.readBigUInt64LE(0)) : buf.readUInt32LE(0);
+  } catch {
+    return 0;
+  }
+}
+
+function stripPetCaption() {
+  const hwnd = getPetWindowHwnd();
+  if (hwnd > 0) desktopSensor?.stripWindowCaption?.(hwnd);
+}
+
 function applyPetWindowScale(scale) {
   if (!petWindow || petWindow.isDestroyed()) return null;
   const curBounds = petWindow.getBounds();
@@ -481,6 +497,7 @@ function applyPetWindowScale(scale) {
   ) {
     petWindow.setMinimumSize(PET_BASE_W, PET_BASE_H);
     petWindow.setBounds(nextBounds);
+    stripPetCaption();
     return nextBounds;
   }
   return curBounds;
@@ -887,7 +904,16 @@ function createPetWindow() {
 
   petWindow.on('blur', () => {
     stopWindowDrag(false);
+    stripPetCaption();
     petWindow?.webContents.send('window:reset-interaction');
+  });
+
+  petWindow.on('focus', () => {
+    stripPetCaption();
+  });
+
+  petWindow.on('show', () => {
+    stripPetCaption();
   });
 
   petWindow.on('closed', () => {
@@ -2133,6 +2159,7 @@ app.whenReady().then(async () => {
     desktopSensor = new DesktopSensor();
     desktopSensor.on('sample', handleDesktopSample);
     desktopSensor.start();
+    stripPetCaption();
   }
   globalShortcut.register('CommandOrControl+Shift+H', togglePetVisibility);
   powerMonitor.on('unlock-screen', () => petWindow?.webContents.send('pet:welcome-back'));
