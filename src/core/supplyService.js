@@ -1,6 +1,7 @@
 const fs = require('fs');
 const path = require('path');
 const { compileAllToDir, isNpcStoryId } = require('./indexBuilder');
+const { fetchBufferWithTimeout, isPathInsideRoot } = require('./sharedUtils');
 
 const EIKANYA_SUBPATH = ['碧蓝航线 Azue Lane', 'Azue Lane(JP)'];
 
@@ -173,13 +174,8 @@ class SupplyService {
     };
   }
 
-  async downloadBuffer(url) {
-    const res = await fetch(url, {
-      headers: { 'User-Agent': 'DesktopAzur/0.7' },
-      redirect: 'follow',
-    });
-    if (!res.ok) throw new Error(`下载失败 HTTP ${res.status}: ${url}`);
-    return Buffer.from(await res.arrayBuffer());
+  async downloadBuffer(url, timeoutMs = 20000) {
+    return fetchBufferWithTimeout(url, timeoutMs);
   }
 
   async trySaveCoverAndChibi(destDir, folder, meta = {}) {
@@ -206,131 +202,177 @@ class SupplyService {
     };
   }
 
+  cleanupDirSafe(dirPath) {
+    try {
+      if (dirPath && fs.existsSync(dirPath)) {
+        fs.rmSync(dirPath, { recursive: true, force: true });
+      }
+    } catch {}
+  }
+
   async downloadItemToModels(item, modelsRoot, onProgress = () => {}) {
     const stamp = Date.now();
 
     if (item.type === 'static') {
-      const folder = `dl_static_${item.payload.id}_${stamp}`;
+      const folder = `dl_static_${String(item.payload.id).replace(/[^a-zA-Z0-9_-]/g, '_')}_${stamp}`;
       const destDir = path.join(modelsRoot, folder);
       fs.mkdirSync(destDir, { recursive: true });
-      onProgress('正在下载原画...');
-      const buf = await this.downloadBuffer(item.payload.url);
-      const fileName = `${item.payload.id}.png`;
-      fs.writeFileSync(path.join(destDir, fileName), buf);
-
-      let chibiRel = '';
-      if (item.payload.chibiUrl) {
+      try {
+        onProgress('正在下载原画...');
+        let buf;
         try {
-          const cBuf = await this.downloadBuffer(item.payload.chibiUrl);
-          fs.writeFileSync(path.join(destDir, 'chibi.png'), cBuf);
-          chibiRel = path.join(folder, 'chibi.png');
-        } catch {}
-      }
+          buf = await this.downloadBuffer(item.payload.url, 25000);
+        } catch (err) {
+          if (item.payload.fallbackUrl && item.payload.fallbackUrl !== item.payload.url) {
+            buf = await this.downloadBuffer(item.payload.fallbackUrl, 25000);
+          } else {
+            throw err;
+          }
+        }
+        const fileName = `${String(item.payload.id).replace(/[^a-zA-Z0-9_-]/g, '_')}.png`;
+        fs.writeFileSync(path.join(destDir, fileName), buf);
 
-      return {
-        id: item.skinId,
-        name: item.skinName,
-        type: 'static',
-        relativePaths: [path.join(folder, fileName)],
-        previewRel: path.join(folder, fileName),
-        chibiRel,
-        voiceSkinId: String(item.payload.id),
-      };
+        let chibiRel = '';
+        if (item.payload.chibiUrl) {
+          try {
+            const cBuf = await this.downloadBuffer(item.payload.chibiUrl, 12000);
+            fs.writeFileSync(path.join(destDir, 'chibi.png'), cBuf);
+            chibiRel = path.join(folder, 'chibi.png');
+          } catch {}
+        }
+
+        return {
+          id: item.skinId,
+          name: item.skinName,
+          type: 'static',
+          relativePaths: [path.join(folder, fileName)],
+          previewRel: path.join(folder, fileName),
+          chibiRel,
+          voiceSkinId: String(item.payload.id),
+        };
+      } catch (err) {
+        this.cleanupDirSafe(destDir);
+        throw err;
+      }
     }
 
     if (item.type === 'spine') {
       const { shipKey, skinKey, skelName, atlasName, pages, meta } = item.payload;
-      const folder = `dl_spine_${skinKey}_${stamp}`;
+      const folder = `dl_spine_${String(skinKey).replace(/[^a-zA-Z0-9_-]/g, '_')}_${stamp}`;
       const destDir = path.join(modelsRoot, folder);
       fs.mkdirSync(destDir, { recursive: true });
-      const base = `https://ww-rm.github.io/azurlane_spinepainting/${shipKey}/${skinKey}/`;
-      const files = [skelName, atlasName, ...(pages || [])].filter(Boolean);
-      for (let i = 0; i < files.length; i++) {
-        onProgress(`下载资源 ${i + 1}/${files.length}`);
-        const buf = await this.downloadBuffer(base + files[i]);
-        fs.writeFileSync(path.join(destDir, files[i]), buf);
-      }
+      try {
+        const base = `https://ww-rm.github.io/azurlane_spinepainting/${shipKey}/${skinKey}/`;
+        const files = [skelName, atlasName, ...(pages || [])].filter(Boolean);
+        for (let i = 0; i < files.length; i++) {
+          const safeFile = path.basename(files[i]);
+          const destFile = path.join(destDir, safeFile);
+          if (!isPathInsideRoot(destDir, destFile)) throw new Error(`非法文件名: ${files[i]}`);
+          onProgress(`下载资源 ${i + 1}/${files.length}`);
+          const buf = await this.downloadBuffer(base + encodeURIComponent(safeFile), 25000);
+          fs.writeFileSync(destFile, buf);
+        }
 
-      const extras = await this.trySaveCoverAndChibi(destDir, folder, meta || {});
-      return {
-        id: item.skinId,
-        name: item.skinName,
-        type: 'spine',
-        relativeEntry: path.join(folder, skelName),
-        previewRel: extras.previewRel,
-        chibiRel: extras.chibiRel,
-        voiceSkinId: extras.voiceSkinId || item.voiceSkinId || '',
-      };
+        const extras = await this.trySaveCoverAndChibi(destDir, folder, meta || {});
+        return {
+          id: item.skinId,
+          name: item.skinName,
+          type: 'spine',
+          relativeEntry: path.join(folder, path.basename(skelName)),
+          previewRel: extras.previewRel,
+          chibiRel: extras.chibiRel,
+          voiceSkinId: extras.voiceSkinId || item.voiceSkinId || '',
+        };
+      } catch (err) {
+        this.cleanupDirSafe(destDir);
+        throw err;
+      }
     }
 
     if (item.type === 'live2d') {
       const { folder: remoteFolder, source = 'bungaku', meta } = item.payload;
-      const folder = `dl_l2d_${remoteFolder}_${stamp}`;
+      const safeFolder = String(remoteFolder).replace(/[^a-zA-Z0-9_-]/g, '_');
+      const folder = `dl_l2d_${safeFolder}_${stamp}`;
       const destDir = path.join(modelsRoot, folder);
       fs.mkdirSync(destDir, { recursive: true });
 
-      let rawBase = '';
-      let mediaBase = '';
-      if (source === 'eikanya') {
-        const encPath = [...EIKANYA_SUBPATH, remoteFolder].map(encodeURIComponent).join('/');
-        rawBase = `https://raw.githubusercontent.com/Eikanya/Live2d-model/master/${encPath}/`;
-        mediaBase = `https://media.githubusercontent.com/media/Eikanya/Live2d-model/master/${encPath}/`;
-      } else {
-        const encFolder = encodeURIComponent(remoteFolder);
-        rawBase = `https://raw.githubusercontent.com/bungaku-moe/AzurLaneLive2D/main/Live2D/${encFolder}/`;
-        mediaBase = `https://media.githubusercontent.com/media/bungaku-moe/AzurLaneLive2D/main/Live2D/${encFolder}/`;
-      }
-
-      const encodeRel = (rel) => rel.split('/').map(encodeURIComponent).join('/');
-      const downloadSmart = async (relPath) => {
-        const dest = path.join(destDir, relPath);
-        fs.mkdirSync(path.dirname(dest), { recursive: true });
-        let buf = await this.downloadBuffer(rawBase + encodeRel(relPath));
-        if (
-          buf.length < 300 &&
-          buf.toString('utf8').startsWith('version https://git-lfs.github.com/spec/v1')
-        ) {
-          buf = await this.downloadBuffer(mediaBase + encodeRel(relPath));
+      try {
+        let rawBase = '';
+        let mediaBase = '';
+        if (source === 'eikanya') {
+          const encPath = [...EIKANYA_SUBPATH, remoteFolder].map(encodeURIComponent).join('/');
+          rawBase = `https://raw.githubusercontent.com/Eikanya/Live2d-model/master/${encPath}/`;
+          mediaBase = `https://media.githubusercontent.com/media/Eikanya/Live2d-model/master/${encPath}/`;
+        } else {
+          const encFolder = encodeURIComponent(remoteFolder);
+          rawBase = `https://raw.githubusercontent.com/bungaku-moe/AzurLaneLive2D/main/Live2D/${encFolder}/`;
+          mediaBase = `https://media.githubusercontent.com/media/bungaku-moe/AzurLaneLive2D/main/Live2D/${encFolder}/`;
         }
-        fs.writeFileSync(dest, buf);
-        return buf;
-      };
 
-      onProgress(`读取配置 ${remoteFolder}`);
-      const entryName = `${remoteFolder}.model3.json`;
-      const modelBuf = await downloadSmart(entryName);
-      const modelJson = JSON.parse(modelBuf.toString('utf8'));
-      const refs = modelJson.FileReferences || {};
+        const encodeRel = (rel) => rel.split('/').map(encodeURIComponent).join('/');
+        const downloadSmart = async (relPath) => {
+          const dest = path.resolve(destDir, relPath);
+          if (!isPathInsideRoot(destDir, dest)) {
+            throw new Error(`非法依赖路径: ${relPath}`);
+          }
+          fs.mkdirSync(path.dirname(dest), { recursive: true });
+          let buf = await this.downloadBuffer(rawBase + encodeRel(relPath), 25000);
+          if (
+            buf.length < 300 &&
+            buf.toString('utf8').startsWith('version https://git-lfs.github.com/spec/v1')
+          ) {
+            buf = await this.downloadBuffer(mediaBase + encodeRel(relPath), 30000);
+          }
+          fs.writeFileSync(dest, buf);
+          return buf;
+        };
 
-      const deps = new Set();
-      if (refs.Moc) deps.add(refs.Moc);
-      if (refs.Physics) deps.add(refs.Physics);
-      if (refs.Pose) deps.add(refs.Pose);
-      if (refs.DisplayInfo) deps.add(refs.DisplayInfo);
-      for (const tex of refs.Textures || []) deps.add(tex);
-      for (const grp of Object.values(refs.Motions || {})) {
-        for (const m of grp || []) if (m?.File) deps.add(m.File);
+        onProgress(`读取配置 ${remoteFolder}`);
+        const entryName = `${remoteFolder}.model3.json`;
+        const modelBuf = await downloadSmart(entryName);
+        const modelJson = JSON.parse(modelBuf.toString('utf8'));
+        const refs = modelJson.FileReferences || {};
+
+        const criticalDeps = new Set();
+        const optionalDeps = new Set();
+        if (refs.Moc) criticalDeps.add(refs.Moc);
+        for (const tex of refs.Textures || []) criticalDeps.add(tex);
+        if (refs.Physics) optionalDeps.add(refs.Physics);
+        if (refs.Pose) optionalDeps.add(refs.Pose);
+        if (refs.DisplayInfo) optionalDeps.add(refs.DisplayInfo);
+        for (const grp of Object.values(refs.Motions || {})) {
+          for (const m of grp || []) if (m?.File) optionalDeps.add(m.File);
+        }
+        for (const ex of refs.Expressions || []) if (ex?.File) optionalDeps.add(ex.File);
+
+        const allList = [...criticalDeps, ...[...optionalDeps].filter((d) => !criticalDeps.has(d))];
+        for (let i = 0; i < allList.length; i++) {
+          const rel = allList[i];
+          onProgress(`下载资源 ${i + 1}/${allList.length}`);
+          if (criticalDeps.has(rel)) {
+            // 核心模型文件（.moc3 / 主纹理）必须下载成功，否则回滚清理
+            await downloadSmart(rel);
+          } else {
+            try {
+              await downloadSmart(rel);
+            } catch {}
+          }
+        }
+
+        const extras = await this.trySaveCoverAndChibi(destDir, folder, meta || {});
+        return {
+          id: item.skinId,
+          name: item.skinName,
+          type: 'live2d',
+          relativeEntry: path.join(folder, entryName),
+          previewRel: extras.previewRel,
+          chibiRel: extras.chibiRel,
+          voiceSkinId: extras.voiceSkinId || item.voiceSkinId || '',
+        };
+      } catch (err) {
+        this.cleanupDirSafe(destDir);
+        throw err;
       }
-      for (const ex of refs.Expressions || []) if (ex?.File) deps.add(ex.File);
-
-      const list = [...deps];
-      for (let i = 0; i < list.length; i++) {
-        onProgress(`下载资源 ${i + 1}/${list.length}`);
-        try {
-          await downloadSmart(list[i]);
-        } catch {}
-      }
-
-      const extras = await this.trySaveCoverAndChibi(destDir, folder, meta || {});
-      return {
-        id: item.skinId,
-        name: item.skinName,
-        type: 'live2d',
-        relativeEntry: path.join(folder, entryName),
-        previewRel: extras.previewRel,
-        chibiRel: extras.chibiRel,
-        voiceSkinId: extras.voiceSkinId || item.voiceSkinId || '',
-      };
     }
 
     throw new Error('未知补给类型');

@@ -34,6 +34,8 @@ window.StaticAdapter = class StaticAdapter {
     this.musicMode = false;
     this.patEnjoyTimer = 0;
     this.isDragging = false;
+    this.destroyed = false;
+    this.loadSeq = 0;
   }
 
   async load(urls = [], options = {}) {
@@ -77,7 +79,8 @@ window.StaticAdapter = class StaticAdapter {
   }
 
   async showIndex(idx) {
-    if (!this.urls.length) return;
+    if (!this.urls.length || this.destroyed) return;
+    const seq = ++this.loadSeq;
     this.currentIndex = ((idx % this.urls.length) + this.urls.length) % this.urls.length;
     const url = this.urls[this.currentIndex];
 
@@ -88,6 +91,8 @@ window.StaticAdapter = class StaticAdapter {
       el.onerror = (err) => reject(err);
       el.src = url;
     });
+
+    if (this.destroyed || seq !== this.loadSeq) return;
 
     if (this.sprite) {
       this.container.removeChild(this.sprite);
@@ -459,9 +464,15 @@ window.StaticAdapter = class StaticAdapter {
   }
 
   destroy() {
+    this.destroyed = true;
+    this.loadSeq += 1;
     if (this.sprite) {
       this.sprite.destroy({ texture: true, baseTexture: true });
       this.sprite = null;
+    }
+    if (this.hitCanvas) {
+      this.hitCanvas.width = 0;
+      this.hitCanvas.height = 0;
     }
     this.container.destroy({ children: true });
   }

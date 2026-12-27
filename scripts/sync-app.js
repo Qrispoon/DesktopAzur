@@ -27,5 +27,9 @@ fs.copyFileSync(path.join(ROOT, 'package.json'), path.join(APP_OUT, 'package.jso
 if (fs.existsSync(path.join(ROOT, 'data'))) {
   copyDir(path.join(ROOT, 'data'), DATA_OUT);
 }
+const sensorSrc = path.join(ROOT, 'build', 'DesktopSensor.exe');
+if (fs.existsSync(sensorSrc)) {
+  fs.copyFileSync(sensorSrc, path.join(RES, 'DesktopSensor.exe'));
+}
 
 console.log(`✅ 热同步完成 (${Date.now() - t0}ms) -> ${APP_OUT}`);

@@ -1,5 +1,6 @@
 const fs = require('fs');
 const path = require('path');
+const { atomicWriteFileSync } = require('./sharedUtils');
 
 const EN_REMOTE_BASE = 'https://raw.githubusercontent.com/Fernando2603/AzurLane/main';
 const CN_REMOTE_BASE = 'https://raw.githubusercontent.com/AzurLaneTools/AzurLaneData/main/CN';
@@ -736,9 +737,17 @@ async function compileAllToDir(outDir, fallbackCacheDir = '') {
   const voicesIndex = buildVoicesIndexData(src);
   const l2dRulesIndex = buildL2dRulesIndexData(src.cnShipL2d);
 
-  fs.writeFileSync(path.join(outDir, 'supply_index.json'), JSON.stringify(supplyIndex), 'utf-8');
-  fs.writeFileSync(path.join(outDir, 'voices_index.json'), JSON.stringify(voicesIndex), 'utf-8');
-  fs.writeFileSync(path.join(outDir, 'l2d_rules_index.json'), JSON.stringify(l2dRulesIndex), 'utf-8');
+  if (!supplyIndex.items || supplyIndex.items.length === 0) {
+    throw new Error('在线索引拉取失败（未获取到任何换装条目），已保留原有本地缓存');
+  }
+
+  atomicWriteFileSync(path.join(outDir, 'supply_index.json'), JSON.stringify(supplyIndex), { encoding: 'utf-8' });
+  if (voicesIndex.skinCount > 0) {
+    atomicWriteFileSync(path.join(outDir, 'voices_index.json'), JSON.stringify(voicesIndex), { encoding: 'utf-8' });
+  }
+  if (l2dRulesIndex.totalRules > 0) {
+    atomicWriteFileSync(path.join(outDir, 'l2d_rules_index.json'), JSON.stringify(l2dRulesIndex), { encoding: 'utf-8' });
+  }
 
   return {
     supply: supplyIndex,

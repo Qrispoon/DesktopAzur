@@ -16,6 +16,13 @@ let supplyTotal = 0;
 let supplyLoading = false;
 const SUPPLY_PAGE_SIZE = 60;
 let toastTimer = null;
+let settingsDirty = false;
+
+function escapeHtml(str) {
+  return String(str ?? '').replace(/[&<>"']/g, (ch) =>
+    ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[ch])
+  );
+}
 
 const HULL_CODE = {
   驱逐: 'DD',
@@ -311,11 +318,12 @@ function showHubOathBanner(ship, voice) {
     document.body.appendChild(el);
   }
   const cover = pickShipCover(ship);
+  const safeShipName = escapeHtml(ship?.name || '');
   el.innerHTML = `
-    <div class="hub-oath-avatar">${cover ? `<img src="${cover}" alt="${ship?.name || ''}" />` : '💍'}</div>
+    <div class="hub-oath-avatar">${cover ? `<img src="${escapeHtml(cover)}" alt="${safeShipName}" />` : '💍'}</div>
     <div class="hub-oath-content">
-      <div class="hub-oath-name">💍 ${ship?.name || ''} · 誓约</div>
-      <div class="hub-oath-text">${text}</div>
+      <div class="hub-oath-name">💍 ${safeShipName} · 誓约</div>
+      <div class="hub-oath-text">${escapeHtml(text)}</div>
     </div>
     <button type="button" class="hub-oath-close" title="关闭">✕</button>
   `;
@@ -421,53 +429,55 @@ function renderDock() {
     selectedShipId = filtered.find((s) => s.id === appState.active?.ship?.id)?.id || filtered[0].id;
   }
 
-  for (const ship of pageItems) {
+  pageItems.forEach((ship, cardIdx) => {
     const card = document.createElement('div');
     const types = [...new Set(ship.skins.map((sk) => sk.type))];
     const rar = ship.rarity || (types.includes('live2d') || types.includes('spine') ? 'SSR' : 'SR');
     const hull = HULL_CODE[ship.shipType] || ship.shipType || 'SHIP';
     card.className = `ship-card ${rarityClass(rar)} ${ship.oath ? 'oath-card' : ''} ${ship.id === selectedShipId ? 'selected' : ''}`;
+    card.dataset.shipId = ship.id;
     const preview = pickShipCover(ship);
+    const safeName = escapeHtml(ship.name);
+    const safeHull = escapeHtml(hull);
+    const gradId = `oath-heart-g-${dockPage}-${cardIdx}`;
     card.innerHTML = `
       <div class="ship-thumb">
-        ${preview ? `<img src="${preview}" alt="${ship.name}" />` : `<div class="supply-placeholder">${ship.name}</div>`}
+        ${preview ? `<img src="${escapeHtml(preview)}" alt="${safeName}" />` : `<div class="supply-placeholder">${safeName}</div>`}
       </div>
       <div class="card-corner-tl">
-        <span class="hull-pill">${hull}</span>
+        <span class="hull-pill">${safeHull}</span>
       </div>
       ${ship.oath ? `
       <svg class="oath-frame-svg" viewBox="0 0 140 196" preserveAspectRatio="none" aria-hidden="true">
         <defs>
-          <linearGradient id="oath-heart-g" x1="0" y1="0" x2="0" y2="1">
+          <linearGradient id="${gradId}" x1="0" y1="0" x2="0" y2="1">
             <stop offset="0%" stop-color="#ffdce8"/>
             <stop offset="100%" stop-color="#ffa9c6"/>
           </linearGradient>
         </defs>
-        <!-- 顶部白银细条与正中蕾丝皇冠花饰 -->
         <rect x="0" y="0" width="140" height="5" fill="rgba(255,232,240,0.88)"/>
         <path d="M50 2 C58 2 62 11 70 13 C78 11 82 2 90 2 L82 10 L74 6 L70 15 L66 6 L58 10 Z" fill="#f7f9fc" stroke="#d4d9e2" stroke-width="0.9"/>
         <circle cx="70" cy="7" r="2.5" fill="#ffd9e8" stroke="#fff" stroke-width="0.8"/>
-        <!-- 左右下侧羽翼藤蔓银白边框 -->
         <path d="M1 118 L5 128 L4 172 L1 180 L1 195 L26 195 L18 189 L6 189 L6 134 Z" fill="#f6f8fc" stroke="#cfd6e2" stroke-width="0.8"/>
         <path d="M139 118 L135 128 L136 172 L139 180 L139 195 L114 195 L122 189 L134 189 L134 134 Z" fill="#f6f8fc" stroke="#cfd6e2" stroke-width="0.8"/>
-        <!-- 底部银白托底横边与中间蕾丝 -->
         <rect x="0" y="190" width="140" height="6" fill="rgba(248,244,248,0.92)"/>
         <path d="M23 190 Q35 181 45 190 L95 190 Q105 181 117 190 Z" fill="#f7f9fc" stroke="#d2d8e4" stroke-width="0.8"/>
-        <!-- 左下角粉白桃心装饰 -->
-        <path d="M11 188 C3 182 3 174 8 174 C10.4 174 11 176.2 11 177.2 C11 176.2 11.6 174 14 174 C19 174 19 182 11 188 Z" fill="url(#oath-heart-g)" stroke="#ffffff" stroke-width="1.3"/>
-        <!-- 右下角粉白桃心装饰 -->
-        <path d="M129 188 C121 182 121 174 126 174 C128.4 174 129 176.2 129 177.2 C129 176.2 129.6 174 132 174 C137 174 137 182 129 188 Z" fill="url(#oath-heart-g)" stroke="#ffffff" stroke-width="1.3"/>
+        <path d="M11 188 C3 182 3 174 8 174 C10.4 174 11 176.2 11 177.2 C11 176.2 11.6 174 14 174 C19 174 19 182 11 188 Z" fill="url(#${gradId})" stroke="#ffffff" stroke-width="1.3"/>
+        <path d="M129 188 C121 182 121 174 126 174 C128.4 174 129 176.2 129 177.2 C129 176.2 129.6 174 132 174 C137 174 137 182 129 188 Z" fill="url(#${gradId})" stroke="#ffffff" stroke-width="1.3"/>
       </svg>` : ''}
       <div class="ship-nameplate">
-        <div class="ship-name">${ship.name}</div>
+        <div class="ship-name">${safeName}</div>
       </div>
     `;
     card.onclick = () => {
+      if (selectedShipId === ship.id) return;
       selectedShipId = ship.id;
-      renderDock();
+      grid.querySelectorAll('.ship-card.selected').forEach((el) => el.classList.remove('selected'));
+      card.classList.add('selected');
+      renderDockDrawer();
     };
     grid.appendChild(card);
-  }
+  });
 
   renderPagination(pagerEl, {
     page: dockPage,
@@ -481,15 +491,20 @@ function renderDock() {
     },
   });
 
-  // 右侧换装竖卡抽屉
+  renderDockDrawer();
+}
+
+function renderDockDrawer() {
+  const drawer = document.getElementById('dock-skin-drawer');
+  const allShips = appState?.ships || [];
   const currentShip = allShips.find((s) => s.id === selectedShipId);
   if (!currentShip) return;
 
   drawer.innerHTML = `
     <div class="drawer-header">
       <div>
-        <div class="drawer-ship-title ${currentShip.oath ? 'oath-name' : ''}">${currentShip.name}</div>
-        <div class="drawer-ship-sub">${currentShip.faction || '未知'} · ${currentShip.shipType || '其他'} · ${currentShip.rarity || 'SR'}</div>
+        <div class="drawer-ship-title ${currentShip.oath ? 'oath-name' : ''}">${escapeHtml(currentShip.name)}</div>
+        <div class="drawer-ship-sub">${escapeHtml(currentShip.faction || '未知')} · ${escapeHtml(currentShip.shipType || '其他')} · ${escapeHtml(currentShip.rarity || 'SR')}</div>
       </div>
       <button type="button" class="btn-oath ${currentShip.oath ? 'active' : ''}" id="btn-toggle-oath">
         ${currentShip.oath ? '💍 已誓约' : '💍 誓约'}
@@ -518,14 +533,15 @@ function renderDock() {
     const thumbUrl = isSafeCover(skin.previewUrl) ? skin.previewUrl : skin.chibiUrl || '';
     const item = document.createElement('div');
     item.className = `skin-item ${isActive ? 'active' : ''} ${isEquipped ? 'equipped' : ''}`;
+    const safeSkinName = escapeHtml(skin.name);
     item.innerHTML = `
       <div class="skin-mini-thumb">
-        ${thumbUrl ? `<img src="${thumbUrl}" alt="${skin.name}" />` : `<span>${shortTypeBadge(skin.type)}</span>`}
+        ${thumbUrl ? `<img src="${escapeHtml(thumbUrl)}" alt="${safeSkinName}" />` : `<span>${shortTypeBadge(skin.type)}</span>`}
       </div>
       <div class="skin-item-body">
         <div class="skin-item-head">
-          <span title="${skin.name}">${skin.name}</span>
-          <span class="badge ${skin.type}">${shortTypeBadge(skin.type)}</span>
+          <span title="${safeSkinName}">${safeSkinName}</span>
+          <span class="badge ${escapeHtml(skin.type)}">${shortTypeBadge(skin.type)}</span>
         </div>
         <div class="skin-item-actions"></div>
       </div>
@@ -642,11 +658,13 @@ function renderSecretaries() {
     const hull = HULL_CODE[ship?.shipType] || ship?.shipType || '';
     if (ship?.oath) card.classList.add('oath-slot');
     const thumbUrl = skin && isSafeCover(skin.previewUrl) ? skin.previewUrl : skin?.chibiUrl || '';
+    const safeSlotShip = escapeHtml(ship?.name || slot.shipId);
+    const safeSlotSkin = escapeHtml(skin?.name || slot.skinId);
     card.innerHTML = `
-      <div class="slot-thumb" title="${skin?.name || slot.skinId}">
-        ${thumbUrl ? `<img src="${thumbUrl}" alt="${ship?.name || ''}" />` : `<span>${ship?.name || slot.shipId}</span>`}
-        ${hull ? `<div class="card-corner-tl"><span class="hull-pill">${hull}</span></div>` : ''}
-        <div class="slot-nameplate">${ship?.name || slot.shipId}</div>
+      <div class="slot-thumb" title="${safeSlotSkin}">
+        ${thumbUrl ? `<img src="${escapeHtml(thumbUrl)}" alt="${safeSlotShip}" />` : `<span>${safeSlotShip}</span>`}
+        ${hull ? `<div class="card-corner-tl"><span class="hull-pill">${escapeHtml(hull)}</span></div>` : ''}
+        <div class="slot-nameplate">${safeSlotShip}</div>
       </div>
     `;
 
@@ -697,11 +715,13 @@ function renderSecretaries() {
           : `${primarySkin?.name || '默认'}（共 ${ordered.length} 套）`;
         const chip = document.createElement('div');
         chip.className = `pool-chip ${selected ? 'selected' : ''}`;
+        const safeShip = escapeHtml(ship.name);
+        const safeSub = escapeHtml(subText);
         chip.innerHTML = `
-          <div class="pool-chip-thumb">${thumb ? `<img src="${thumb}" alt="${ship.name}" loading="lazy" />` : ship.name.slice(0, 2)}</div>
+          <div class="pool-chip-thumb">${thumb ? `<img src="${escapeHtml(thumb)}" alt="${safeShip}" loading="lazy" />` : escapeHtml(ship.name.slice(0, 2))}</div>
           <div class="pool-chip-info">
-            <div class="pool-chip-name ${ship.oath ? 'oath-name' : ''}">${ship.oath ? '💍 ' : ''}${ship.name}</div>
-            <div class="pool-chip-skin" title="${subText}">${subText}</div>
+            <div class="pool-chip-name ${ship.oath ? 'oath-name' : ''}">${ship.oath ? '💍 ' : ''}${safeShip}</div>
+            <div class="pool-chip-skin" title="${safeSub}">${safeSub}</div>
           </div>
           <span class="pool-chip-check">${selected ? '☑️' : '⬜'}</span>
         `;
@@ -723,11 +743,13 @@ function renderSecretaries() {
           const thumb = isSafeCover(skin.previewUrl) ? skin.previewUrl : skin.chibiUrl || '';
           const chip = document.createElement('div');
           chip.className = `pool-chip ${selected ? 'selected' : ''}`;
+          const safeShip = escapeHtml(ship.name);
+          const safeSkin = escapeHtml(skin.name);
           chip.innerHTML = `
-            <div class="pool-chip-thumb">${thumb ? `<img src="${thumb}" alt="${ship.name}" loading="lazy" />` : ship.name.slice(0, 2)}</div>
+            <div class="pool-chip-thumb">${thumb ? `<img src="${escapeHtml(thumb)}" alt="${safeShip}" loading="lazy" />` : escapeHtml(ship.name.slice(0, 2))}</div>
             <div class="pool-chip-info">
-              <div class="pool-chip-name ${ship.oath ? 'oath-name' : ''}">${ship.oath ? '💍 ' : ''}${ship.name}</div>
-              <div class="pool-chip-skin">${skin.name}</div>
+              <div class="pool-chip-name ${ship.oath ? 'oath-name' : ''}">${ship.oath ? '💍 ' : ''}${safeShip}</div>
+              <div class="pool-chip-skin">${safeSkin}</div>
             </div>
             <span class="pool-chip-check">${selected ? '☑️' : '⬜'}</span>
           `;
@@ -744,7 +766,8 @@ function renderSecretaries() {
   if (randPoolEl) randPoolEl.checked = !!appState?.rotation?.randomFromPool;
 }
 
-function renderSettings() {
+function renderSettings(force = false) {
+  if (settingsDirty && !force) return;
   document.getElementById('ai-base-url').value = appState?.ai?.baseUrl || '';
   document.getElementById('ai-api-key').value = appState?.ai?.apiKey || '';
   document.getElementById('ai-model').value = appState?.ai?.model || '';
@@ -786,16 +809,18 @@ function appendSupplyCards(items, listEl) {
     const isOathed = oathShipIds.has(item.shipId) || oathShipNames.has(item.shipName);
     card.className = `supply-card ${rarityClass(rar)}`;
     const cover = isSafeCover(item.previewUrl) ? item.previewUrl : '';
+    const safeShip = escapeHtml(item.shipName);
+    const safeSkin = escapeHtml(item.skinName);
     card.innerHTML = `
       <div class="supply-thumb">
-        ${cover ? `<img src="${cover}" alt="${item.shipName}" loading="lazy" />` : `<div class="supply-placeholder">${item.shipName}</div>`}
+        ${cover ? `<img src="${escapeHtml(cover)}" alt="${safeShip}" loading="lazy" />` : `<div class="supply-placeholder">${safeShip}</div>`}
         <div class="card-corner-tl">
-          ${hull ? `<span class="hull-pill">${hull}</span>` : ''}
+          ${hull ? `<span class="hull-pill">${escapeHtml(hull)}</span>` : ''}
         </div>
       </div>
       <div class="supply-footer">
-        <div class="supply-name ${isOathed ? 'oath-name' : ''}" title="${item.shipName} · ${item.skinName}">${item.shipName}</div>
-        <div class="supply-skin" title="${item.skinName}">${item.skinName}</div>
+        <div class="supply-name ${isOathed ? 'oath-name' : ''}" title="${safeShip} · ${safeSkin}">${safeShip}</div>
+        <div class="supply-skin" title="${safeSkin}">${safeSkin}</div>
         <button class="btn-primary">⬇️ 下载</button>
       </div>
     `;
@@ -1043,7 +1068,14 @@ document.getElementById('win-volume').addEventListener('input', (e) => {
   document.getElementById('win-volume-val').textContent = `${e.target.value}%`;
 });
 
+['ai-base-url', 'ai-api-key', 'ai-model', 'ai-prompt'].forEach((id) => {
+  document.getElementById(id)?.addEventListener('input', () => {
+    settingsDirty = true;
+  });
+});
+
 document.getElementById('btn-save-settings').addEventListener('click', async () => {
+  settingsDirty = false;
   await window.desktopAzur.saveSettings({
     ai: {
       baseUrl: document.getElementById('ai-base-url').value.trim(),

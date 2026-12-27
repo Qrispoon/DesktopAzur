@@ -1,5 +1,6 @@
 const fs = require('fs');
 const path = require('path');
+const { copyDirRecursive, atomicWriteFileSync } = require('./sharedUtils');
 
 function createDockStore(userDataDir, bundledSamplesDir) {
   const dockFile = path.join(userDataDir, 'dock.json');
@@ -54,39 +55,52 @@ function createDockStore(userDataDir, bundledSamplesDir) {
     return candidateDirs[0] || '';
   }
 
+  let cachedData = null;
+
+  function normalizeLoaded(parsed) {
+    return {
+      ...defaultData,
+      ...parsed,
+      rotation: { ...defaultData.rotation, ...(parsed.rotation || {}) },
+      reminders: { ...defaultData.reminders, ...(parsed.reminders || {}) },
+      window: { ...defaultData.window, ...(parsed.window || {}) },
+      secretaryPool: Array.isArray(parsed.secretaryPool) ? parsed.secretaryPool : [],
+      l2dStates: { ...(parsed.l2dStates || {}) },
+      ai: { ...defaultData.ai, ...(parsed.ai || {}) },
+    };
+  }
+
+  function cloneData(obj) {
+    return JSON.parse(JSON.stringify(obj));
+  }
+
   function load() {
-    try {
-      const raw = fs.readFileSync(dockFile, 'utf-8');
-      const parsed = JSON.parse(raw);
-      return {
-        ...defaultData,
-        ...parsed,
-        rotation: { ...defaultData.rotation, ...(parsed.rotation || {}) },
-        reminders: { ...defaultData.reminders, ...(parsed.reminders || {}) },
-        window: { ...defaultData.window, ...(parsed.window || {}) },
-        secretaryPool: Array.isArray(parsed.secretaryPool) ? parsed.secretaryPool : [],
-        l2dStates: { ...(parsed.l2dStates || {}) },
-        ai: { ...defaultData.ai, ...(parsed.ai || {}) },
-      };
-    } catch {
-      return JSON.parse(JSON.stringify(defaultData));
+    if (cachedData) return cloneData(cachedData);
+    for (const candidate of [dockFile, `${dockFile}.bak`]) {
+      try {
+        if (!fs.existsSync(candidate)) continue;
+        const raw = fs.readFileSync(candidate, 'utf-8');
+        const parsed = JSON.parse(raw);
+        if (parsed && typeof parsed === 'object') {
+          cachedData = normalizeLoaded(parsed);
+          return cloneData(cachedData);
+        }
+      } catch (err) {
+        console.warn(`[dockStore] 读取 ${path.basename(candidate)} 失败:`, err?.message || err);
+      }
     }
+    cachedData = cloneData(defaultData);
+    return cloneData(cachedData);
   }
 
   function save(data) {
-    fs.mkdirSync(path.dirname(dockFile), { recursive: true });
-    fs.writeFileSync(dockFile, JSON.stringify(data, null, 2), 'utf-8');
-    return data;
-  }
-
-  function copyDirRecursive(src, dest) {
-    fs.mkdirSync(dest, { recursive: true });
-    for (const entry of fs.readdirSync(src, { withFileTypes: true })) {
-      const s = path.join(src, entry.name);
-      const d = path.join(dest, entry.name);
-      if (entry.isDirectory()) copyDirRecursive(s, d);
-      else if (entry.isFile()) fs.copyFileSync(s, d);
-    }
+    const normalized = normalizeLoaded(data || {});
+    cachedData = cloneData(normalized);
+    atomicWriteFileSync(dockFile, JSON.stringify(normalized, null, 2), {
+      encoding: 'utf-8',
+      backup: true,
+    });
+    return cloneData(cachedData);
   }
 
   function syncSeedSupportAssets(samplesDir) {

@@ -31,6 +31,9 @@ window.SpineAdapter = class SpineAdapter {
     this.musicElapsed = 0;
     this.patEnjoyTimer = 0;
     this.clampLiftY = 0;
+    this.clampCheckAcc = 0;
+    this.loadedUrl = '';
+    this.destroyed = false;
   }
 
   async load(skelUrl, options = {}) {
@@ -39,7 +42,9 @@ window.SpineAdapter = class SpineAdapter {
     }
 
     this.isChibi = !!options.isChibi;
+    this.loadedUrl = skelUrl;
     const resource = await window.PIXI.Assets.load(skelUrl);
+    if (this.destroyed) return;
     if (!resource || !resource.spineData) {
       throw new Error('未能解析 Spine 骨架数据');
     }
@@ -66,7 +71,6 @@ window.SpineAdapter = class SpineAdapter {
         '';
     this.defaultIdleAnim = idleCandidate;
 
-    if (idleCandidate) this.playAnimation(idleCandidate, true);
     spineObj.skeleton?.setToSetupPose?.();
     if (idleCandidate) this.playAnimation(idleCandidate, true);
     spineObj.update(0.05);
@@ -109,11 +113,21 @@ window.SpineAdapter = class SpineAdapter {
   clampChibiBottomInStage(scaleY, dt = 0) {
     if (!this.spineObj) return;
     const baseY = this.getChibiBaseY(scaleY);
-    this.spineObj.y = baseY;
     if (!this.isChibi || this.offsetY !== 0) {
       this.clampLiftY = 0;
+      this.spineObj.y = baseY;
       return;
     }
+    // 节流：高频帧下每 ~60ms 才重算一次 getBounds，大幅降低 CPU 开销
+    if (dt > 0) {
+      this.clampCheckAcc += dt;
+      if (this.clampCheckAcc < 0.06) {
+        this.spineObj.y = baseY - this.clampLiftY;
+        return;
+      }
+      this.clampCheckAcc = 0;
+    }
+    this.spineObj.y = baseY;
     const wb = this.spineObj.getBounds();
     const limitY = this.stageHeight - 40;
     const neededLift =
@@ -122,7 +136,7 @@ window.SpineAdapter = class SpineAdapter {
         : 0;
     if (dt > 0) {
       const rate = neededLift > this.clampLiftY ? 18 : 10;
-      const factor = Math.min(1, dt * rate);
+      const factor = Math.min(1, 0.06 * rate);
       this.clampLiftY += (neededLift - this.clampLiftY) * factor;
       if (Math.abs(neededLift - this.clampLiftY) < 0.25) this.clampLiftY = neededLift;
     } else {
@@ -513,11 +527,17 @@ window.SpineAdapter = class SpineAdapter {
   }
 
   destroy() {
+    this.destroyed = true;
+    const urlToUnload = this.loadedUrl;
+    this.loadedUrl = '';
     if (this.spineObj) {
       this.container.removeChild(this.spineObj);
       this.spineObj.destroy({ children: true });
       this.spineObj = null;
     }
     this.container.destroy({ children: true });
+    if (urlToUnload && window.PIXI?.Assets?.unload) {
+      Promise.resolve(window.PIXI.Assets.unload(urlToUnload)).catch(() => {});
+    }
   }
 };

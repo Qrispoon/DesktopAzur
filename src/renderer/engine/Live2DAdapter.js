@@ -77,6 +77,7 @@ window.Live2DAdapter = class Live2DAdapter {
     this.musicTime = 0;
     this.patEnjoyTimer = 0;
     this.patEnjoyAlpha = 0;
+    this._beforeUpdateHandler = null;
   }
 
   async load(modelUrl) {
@@ -119,8 +120,8 @@ window.Live2DAdapter = class Live2DAdapter {
     this.writeCoreParam(model.internalModel?.coreModel, 'l2d_hx', 0, 1);
 
     if (model.internalModel && typeof model.internalModel.on === 'function') {
-      model.internalModel.on('beforeModelUpdate', () => {
-        const core = model.internalModel.coreModel;
+      this._beforeUpdateHandler = () => {
+        const core = model.internalModel?.coreModel;
         if (!core) return;
         if (this.hiddenParts.size && typeof core.setPartOpacityById === 'function') {
           for (const id of this.hiddenParts) {
@@ -134,7 +135,8 @@ window.Live2DAdapter = class Live2DAdapter {
           this.writeCoreParam(core, 'Paramring', this.oathRing ? 1 : 0, 1);
         }
         this.applyMicroOverlays(core);
-      });
+      };
+      model.internalModel.on('beforeModelUpdate', this._beforeUpdateHandler);
     }
 
     // 记录模型初始参数快照，用于在动作播完回 idle 时清理残留参数（防止部件被永久卡死隐藏）
@@ -272,7 +274,7 @@ window.Live2DAdapter = class Live2DAdapter {
       extendActionFlag: at.type === Live2DAdapter.DRAG_EXTEND_ACTION_RULE,
       animationPlayApply: false,
       parameterMoveTrigger: false,
-      moveCheckStep: 10,
+      moveCheckAcc: 0,
       parameterMove: null,
       lastParameterMove: null,
       dragMoveUp: false,
@@ -1587,8 +1589,16 @@ window.Live2DAdapter = class Live2DAdapter {
   }
 
   findExistingParamId(candidates) {
+    const core = this.model?.internalModel?.coreModel;
     for (const id of candidates) {
-      if (this.isValidParam(id)) return id;
+      if (!this.isValidParam(id)) continue;
+      if (this.defaultParamValues?.has(id)) return id;
+      if (core && Array.isArray(core._parameterIds) && core._parameterIds.includes(id)) return id;
+      if (core && typeof core.getParameterIndex === 'function') {
+        try {
+          if (core.getParameterIndex(id) >= 0) return id;
+        } catch {}
+      }
     }
     return '';
   }
@@ -1793,9 +1803,9 @@ window.Live2DAdapter = class Live2DAdapter {
             drag.target = drag.startValue;
             drag.paramDirty = true;
           }
-          drag.moveCheckStep -= 1;
-          if (drag.moveCheckStep <= 0) {
-            drag.moveCheckStep = 10;
+          drag.moveCheckAcc = (drag.moveCheckAcc || 0) + dt;
+          if (drag.moveCheckAcc >= 0.16) {
+            drag.moveCheckAcc = 0;
             drag.lastParameterMove = drag.parameterMove;
             drag.parameterMove = this.readParamValue(at.parameter);
             if (drag.lastParameterMove !== null && drag.parameterMove !== null) {
@@ -2166,6 +2176,12 @@ window.Live2DAdapter = class Live2DAdapter {
 
   destroy() {
     if (this.model) {
+      if (this._beforeUpdateHandler && typeof this.model.internalModel?.off === 'function') {
+        try {
+          this.model.internalModel.off('beforeModelUpdate', this._beforeUpdateHandler);
+        } catch {}
+      }
+      this._beforeUpdateHandler = null;
       this.container.removeChild(this.model);
       this.model.destroy({ children: true, texture: true, baseTexture: true });
       this.model = null;

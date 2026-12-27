@@ -4,17 +4,17 @@
  */
 window.RendererManager = class RendererManager {
   constructor(mountEl) {
-    // 全局默认纹理过滤策略：最高清晰度 Mipmap + 各向异性过滤
+    // 全局默认纹理过滤策略：清晰度与显存占用平衡（避免老旧核显 16x 异常）
     if (window.PIXI?.BaseTexture?.defaultOptions) {
       window.PIXI.BaseTexture.defaultOptions.mipmap = window.PIXI.MIPMAP_MODES.ON;
       window.PIXI.BaseTexture.defaultOptions.scaleMode = window.PIXI.SCALE_MODES.LINEAR;
-      window.PIXI.BaseTexture.defaultOptions.anisotropicLevel = 16;
+      window.PIXI.BaseTexture.defaultOptions.anisotropicLevel = 4;
     }
 
     this.mountEl = mountEl;
     this.width = mountEl.clientWidth || 620;
     this.height = mountEl.clientHeight || 740;
-    const dpr = Math.max(window.devicePixelRatio || 1, 2);
+    const dpr = Math.max(1, Math.min(window.devicePixelRatio || 1, 2));
 
     this.app = new PIXI.Application({
       width: this.width,
@@ -23,10 +23,10 @@ window.RendererManager = class RendererManager {
       antialias: true,
       autoDensity: true,
       resolution: dpr,
-      preserveDrawingBuffer: true,
-      powerPreference: 'high-performance',
+      // 严禁开启 preserveDrawingBuffer: true，否则 Windows ANGLE 禁用 Flip-Model 交换链极易在隐藏/出屏后残留永久黑块
+      preserveDrawingBuffer: false,
     });
-    this.app.ticker.maxFPS = 0;
+    this.app.ticker.maxFPS = 60;
     this.app.ticker.minFPS = 10;
     this.app.view.style.width = '100%';
     this.app.view.style.height = '100%';
@@ -41,6 +41,29 @@ window.RendererManager = class RendererManager {
     this.offsetX = 0;
     this.offsetY = 0;
     this.onTick = null;
+    this.suspended = false;
+    this.lastDescriptor = null;
+    this.lastOptions = null;
+    this.onContextRestored = null;
+
+    this.app.view.addEventListener('webglcontextlost', (e) => {
+      e.preventDefault();
+      try {
+        this.app.ticker.stop();
+      } catch {}
+    });
+    this.app.view.addEventListener('webglcontextrestored', () => {
+      if (!this.suspended) {
+        try {
+          this.app.ticker.start();
+        } catch {}
+      }
+      if (typeof this.onContextRestored === 'function') {
+        this.onContextRestored();
+      } else if (this.lastDescriptor) {
+        this.loadModel(this.lastDescriptor, this.lastOptions || {}).catch(() => {});
+      }
+    });
 
     this.app.ticker.add(() => {
       if (this.adapter && typeof this.adapter.update === 'function') {
@@ -56,9 +79,26 @@ window.RendererManager = class RendererManager {
     if (!baseTexture) return;
     baseTexture.mipmap = window.PIXI.MIPMAP_MODES.ON;
     baseTexture.scaleMode = window.PIXI.SCALE_MODES.LINEAR;
-    baseTexture.anisotropicLevel = 16;
+    baseTexture.anisotropicLevel = 4;
     if (typeof baseTexture.update === 'function') {
       baseTexture.update();
+    }
+  }
+
+  setSuspended(paused) {
+    const next = !!paused;
+    if (this.suspended === next) return;
+    this.suspended = next;
+    try {
+      if (next) this.app.ticker.stop();
+      else this.app.ticker.start();
+    } catch {}
+  }
+
+  setTargetFPS(fps) {
+    const safe = Math.max(15, Math.min(120, Number(fps) || 60));
+    if (this.app?.ticker) {
+      this.app.ticker.maxFPS = safe;
     }
   }
 
@@ -77,6 +117,8 @@ window.RendererManager = class RendererManager {
 
   async loadModel(descriptor, options = {}) {
     const token = ++this.loadToken;
+    this.lastDescriptor = descriptor;
+    this.lastOptions = options;
     this.clearAdapter();
     const displayMode = options.displayMode || 'full';
     const chibiCandidate =

@@ -2,6 +2,25 @@
 
 本项目的重要变更均记录于此文件，格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)。
 
+## [0.2.0] - 2026-12-27
+
+### Added
+- **预编译独立原生感知工具 (`DesktopSensor.exe`)**：新增 `scripts/build-sensor.js` 编译 13.5 KB 原生轻量工具，基于 Core Audio COM 感知系统媒体播放与 Win32 窗口枚举，彻底告别运行期 PowerShell `Add-Type` 现场编译与杀毒软件误报；自动上报 `dpiAware` 防止旧版 Windows 坐标二次缩放错位。
+- **主进程单实例锁与异常自愈**：新增 `app.requestSingleInstanceLock()` 防止重复多开冲突；补充 `uncaughtException`、`unhandledRejection` 与 `render-process-gone` 自动恢复。
+- **原子持久化与自动备份**：`dockStore` 升级为内存缓存 + `tmp -> rename` 原子写入 + `.bak` 自动恢复，防止断电/强杀导致船坞与设置丢失。
+
+### Fixed
+- **根治「隐藏再显示 + 拖出屏幕外」触发的永久黑块与顶部框**：
+  - 关闭 WebGL `preserveDrawingBuffer`，恢复 Windows ANGLE Flip-Model 透明交换链；封顶 `resolution <= 2`、移除强制独显以消除双显卡笔记本跨 GPU 拷贝异常；监听 `webglcontextlost / webglcontextrestored` 自动恢复。
+  - 拆除跨进程强改 `WS_POPUP` 的 `StripCaption` 补丁，改用不销毁 DWM 合成表面的 `setOpacity(0/1)` + 暂停渲染隐藏/显示机制。
+  - 拖拽与吸附升级为全边界防出屏约束 `clampPetBoundsToDisplays()`；启动时校验多屏可见性并按当前屏幕工作区动态适配 `minWidth / minHeight`，兼容 1366×768 及高 DPI 缩放设备。
+- **修复渲染器与显存泄漏**：隐藏或被全屏游戏覆盖时自动暂停渲染循环；`SpineAdapter` 销毁时释放 `PIXI.Assets` 图集并节流 `getBounds()`；`StaticAdapter` 补齐异步加载销毁守卫；`Live2DAdapter` 修复 `findExistingParamId` 假探测与基于 `dt` 的帧率无关步进。
+- **修复下载、索引与并发竞态**：断网点「更新索引」不再覆盖清空本地缓存；补给站下载增加超时、核心 `.moc3`/主纹理强校验、路径防穿越与失败目录回滚；语音下载并发去重与原子写入；「刷新资源」改并发安全合并；「删除皮肤」同步清理无引用磁盘目录；AI 聊天增加 30s 超时。
+- **修复前端与控制中心体验**：`Ctrl + 滚轮` 缩放增加 160ms 防抖；右键菜单移出自动关闭防锁穿透；番茄钟改基于时间戳防漂移；模型加载失败允许重试；港区中心补齐 HTML 转义、唯一 SVG 渐变 ID、保护未保存设置表单不被状态广播覆盖，点选舰娘局部刷新不闪烁。
+
+### Refactored
+- 抽离公共模块 `src/core/sharedUtils.js`、`src/core/assetServer.js` 与 `src/selfCheck.js`，修复本地静态资源服务路径穿越缺陷与文件流未捕获异常，`preload.js` 统一返回事件取消订阅函数。
+
 ## [0.1.0] - 2026-12-26
 
 ### Added

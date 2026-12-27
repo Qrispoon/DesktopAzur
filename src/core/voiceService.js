@@ -1,5 +1,6 @@
 const fs = require('fs');
 const path = require('path');
+const { atomicWriteFileSync, fetchBufferWithTimeout } = require('./sharedUtils');
 
 const ZONE_KEY_CANDIDATES = {
   head: ['headtouch', 'feeling5', 'detail', 'touch'],
@@ -96,6 +97,7 @@ class VoiceService {
     this.sdPrefabs = {}; // { [skinId]: prefab }
     this.l2dRulesBySkinId = null; // { [skinId]: [...] }
     this.lastPickedMap = new Map();
+    this.voiceFetchInFlight = new Map();
 
     this.reloadLocalIndexes();
   }
@@ -125,22 +127,10 @@ class VoiceService {
   }
 
   async downloadFileWithTimeout(url, dest, timeoutMs = 10000) {
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), timeoutMs);
-    try {
-      const res = await fetch(url, {
-        headers: { 'User-Agent': 'DesktopAzur/0.7' },
-        redirect: 'follow',
-        signal: controller.signal,
-      });
-      if (!res.ok) throw new Error(`HTTP ${res.status}`);
-      const buf = Buffer.from(await res.arrayBuffer());
-      fs.mkdirSync(path.dirname(dest), { recursive: true });
-      fs.writeFileSync(dest, buf);
-      return true;
-    } finally {
-      clearTimeout(timer);
-    }
+    const buf = await fetchBufferWithTimeout(url, timeoutMs);
+    if (!buf || buf.length <= 256) throw new Error('语音文件过小或为空');
+    atomicWriteFileSync(dest, buf);
+    return true;
   }
 
   getL2dRules(voiceSkinId) {
@@ -206,16 +196,29 @@ class VoiceService {
     if (!skinId || !voiceKey || !link) return '';
     const safeSkin = String(skinId).replace(/[^a-zA-Z0-9_-]/g, '');
     const safeKey = String(voiceKey).replace(/[^a-zA-Z0-9_-]/g, '');
+    if (!safeSkin || !safeKey) return '';
     const rel = path.posix.join(safeSkin, `${safeKey}.ogg`);
     const abs = path.join(this.voicesRoot, safeSkin, `${safeKey}.ogg`);
     if (fs.existsSync(abs) && fs.statSync(abs).size > 256) {
       return rel;
     }
+    const inflightKey = `${safeSkin}:${safeKey}`;
+    if (this.voiceFetchInFlight.has(inflightKey)) {
+      return this.voiceFetchInFlight.get(inflightKey);
+    }
+    const task = (async () => {
+      try {
+        await this.downloadFileWithTimeout(link, abs, 9000);
+        return fs.existsSync(abs) && fs.statSync(abs).size > 256 ? rel : '';
+      } catch {
+        return '';
+      }
+    })();
+    this.voiceFetchInFlight.set(inflightKey, task);
     try {
-      await this.downloadFileWithTimeout(link, abs, 9000);
-      return fs.existsSync(abs) && fs.statSync(abs).size > 256 ? rel : '';
-    } catch {
-      return '';
+      return await task;
+    } finally {
+      this.voiceFetchInFlight.delete(inflightKey);
     }
   }
 

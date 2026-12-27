@@ -53,6 +53,10 @@ const state = {
   commissionToken: 0,
   commissionTimer: null,
   lastTogglePos: null,
+  isHiddenByUser: false,
+  scaleSaveTimer: null,
+  lastToggleTickAt: 0,
+  contextMenuLeaveTimer: null,
 };
 
 const focusState = {
@@ -61,6 +65,7 @@ const focusState = {
   paused: false,
   totalSec: 0,
   remainingSec: 0,
+  endAt: 0,
   lastMinutes: 30,
   timerId: null,
 };
@@ -122,7 +127,16 @@ const els = {
 
 const renderer = new window.RendererManager(els.canvasMount);
 window.__debugRenderer = renderer;
-renderer.onTick = () => positionModeToggleNearCharacter();
+renderer.onTick = () => {
+  const now = performance.now();
+  if (now - state.lastToggleTickAt < 80) return;
+  state.lastToggleTickAt = now;
+  positionModeToggleNearCharacter();
+};
+
+function syncRenderSuspension() {
+  renderer.setSuspended(!!(state.isHiddenByUser || state.autoDndByFullscreen));
+}
 
 function isPointOverInteractiveUI(clientX, clientY) {
   const interactiveEls = document.querySelectorAll('.ui-interactive:not(.hidden)');
@@ -367,9 +381,10 @@ function startFocus(minutes) {
   focusState.lastMinutes = mins;
   focusState.totalSec = mins * 60;
   focusState.remainingSec = mins * 60;
+  focusState.endAt = Date.now() + focusState.remainingSec * 1000;
   renderer.setFocusMode(true);
   renderFocusUi();
-  focusState.timerId = setInterval(tickFocus, 1000);
+  focusState.timerId = setInterval(tickFocus, 500);
   triggerZoneInteraction('focus_start', { skipParticles: true, skipMotion: true });
 }
 
@@ -382,15 +397,21 @@ function startBreak(minutes = 5) {
   focusState.paused = false;
   focusState.totalSec = mins * 60;
   focusState.remainingSec = mins * 60;
+  focusState.endAt = Date.now() + focusState.remainingSec * 1000;
   renderer.setFocusMode(false);
   renderFocusUi();
-  focusState.timerId = setInterval(tickFocus, 1000);
+  focusState.timerId = setInterval(tickFocus, 500);
   showBubble(`休息 ${mins} 分钟，顺便喝口水活动下肩颈吧~`, 4500);
 }
 
 function togglePauseFocus() {
   if (!focusState.active) return;
   focusState.paused = !focusState.paused;
+  if (focusState.paused) {
+    focusState.remainingSec = Math.max(0, Math.ceil((focusState.endAt - Date.now()) / 1000));
+  } else {
+    focusState.endAt = Date.now() + focusState.remainingSec * 1000;
+  }
   renderFocusUi();
   showBubble(focusState.paused ? '已暂停计时，随时点继续哦~' : '继续专注吧！', 2200);
 }
@@ -402,6 +423,7 @@ function stopFocus(aborted = true) {
   focusState.active = false;
   focusState.paused = false;
   focusState.remainingSec = 0;
+  focusState.endAt = 0;
   renderer.setFocusMode(false);
   renderFocusUi();
   if (aborted && wasFocus) {
@@ -590,7 +612,9 @@ async function onFocusComplete() {
 
 function tickFocus() {
   if (!focusState.active || focusState.paused) return;
-  focusState.remainingSec -= 1;
+  const nextRem = Math.max(0, Math.ceil((focusState.endAt - Date.now()) / 1000));
+  if (nextRem === focusState.remainingSec) return;
+  focusState.remainingSec = nextRem;
   if (focusState.remainingSec <= 0) {
     onFocusComplete();
     return;
@@ -666,15 +690,19 @@ function playVoiceUrl(url, onFinish = null) {
     audio.volume = vol;
     state.currentAudio = audio;
     let done = false;
+    let watchdog = null;
     const finish = (reason) => {
       if (done) return;
       done = true;
+      clearTimeout(watchdog);
       const isCurrent = state.currentAudio === audio;
       if (isCurrent) state.currentAudio = null;
       if (isCurrent && typeof onFinish === 'function') {
         onFinish(reason);
       }
     };
+    // 防止异常音频流挂起导致气泡永远悬停不消失
+    watchdog = setTimeout(() => finish('error'), 28000);
     audio.addEventListener('ended', () => finish('ended'));
     audio.addEventListener('error', () => finish('error'));
     audio.play().catch(() => finish('error'));
@@ -1000,8 +1028,6 @@ async function syncState(nextState, isFirstLoad = false) {
             })
             .catch(() => {});
         }
-      } else if (!needsReload && renderer.mode === 'live2d') {
-        renderer.adapter?.setOathRing?.(!!(active.ship?.oath || nextState?.window?.oathRing));
       }
 
       if (isFirstLoad || skinChanged) {
@@ -1028,6 +1054,9 @@ async function syncState(nextState, isFirstLoad = false) {
       }
       renderCheatSheet();
     } catch (err) {
+      if (state.loadedModeKey === modeKey) {
+        state.loadedModeKey = '';
+      }
       showBubble(`加载失败：${err?.message || err}`, 6500);
     }
   } else if (renderer.mode === 'live2d') {
@@ -1413,7 +1442,11 @@ els.canvasMount.addEventListener(
     if (!els.bubble.classList.contains('hidden')) positionBubbleNearCharacter();
     positionModeToggleNearCharacter();
     if (state.showHitZones) renderHitZoneOverlay();
-    window.desktopAzur.saveScale(state.scale);
+    clearTimeout(state.scaleSaveTimer);
+    const nextScale = state.scale;
+    state.scaleSaveTimer = setTimeout(() => {
+      window.desktopAzur.saveScale(nextScale);
+    }, 160);
   },
   { passive: false }
 );
@@ -1469,6 +1502,25 @@ function bindSubMenu(wrap, trigger, otherWrap) {
 }
 bindSubMenu(els.menuDevToolsWrap, els.menuDevToolsTrigger, els.menuFocusWrap);
 bindSubMenu(els.menuFocusWrap, els.menuFocusTrigger, els.menuDevToolsWrap);
+
+// 防止 focusable:false 透明窗右键菜单展开后，用户移到窗外切别的应用导致菜单卡死锁穿透
+els.contextMenu.addEventListener('mouseenter', () => {
+  clearTimeout(state.contextMenuLeaveTimer);
+});
+els.contextMenu.addEventListener('mouseleave', () => {
+  clearTimeout(state.contextMenuLeaveTimer);
+  state.contextMenuLeaveTimer = setTimeout(() => {
+    if (!els.contextMenu.classList.contains('hidden')) {
+      els.contextMenu.classList.add('hidden');
+      els.menuDevToolsWrap?.classList.remove('open');
+      els.menuFocusWrap?.classList.remove('open');
+      setMouseIgnore(true, true);
+    }
+  }, 600);
+});
+window.addEventListener('keydown', (e) => {
+  if (e.key === 'Escape') closePanels();
+});
 
 window.addEventListener('mousedown', (e) => {
   if (!els.contextMenu.classList.contains('hidden') && !els.contextMenu.contains(e.target)) {
@@ -1710,6 +1762,7 @@ window.desktopAzur.onDesktopContext?.((ctx) => {
   if (!ctx) return;
   state.desktopCtx = ctx;
   state.autoDndByFullscreen = !!ctx.isFullscreenGame;
+  syncRenderSuspension();
   const nextMedia = !!ctx.mediaPlaying;
   if (state.mediaPlaying !== nextMedia) {
     state.mediaPlaying = nextMedia;
@@ -1717,6 +1770,13 @@ window.desktopAzur.onDesktopContext?.((ctx) => {
     syncMusicNotesLoop();
   }
   checkLateNightIdeEasterEgg(ctx);
+});
+window.desktopAzur.onVisibilityChange?.((info) => {
+  state.isHiddenByUser = info?.visible === false;
+  syncRenderSuspension();
+  if (!state.isHiddenByUser) {
+    state.ignoreMouse = null;
+  }
 });
 window.desktopAzur.onSnapPreview?.((info) => {
   if (!els.snapHint) return;

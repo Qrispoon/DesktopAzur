@@ -12,11 +12,37 @@ const {
 } = require('electron');
 const path = require('path');
 const fs = require('fs');
-const http = require('http');
 const { createDockStore } = require('./core/dockStore');
 const { SupplyService } = require('./core/supplyService');
 const { VoiceService } = require('./core/voiceService');
 const { DesktopSensor } = require('./core/desktopSensor');
+const { startLocalAssetServer } = require('./core/assetServer');
+const { attachSelfCheck } = require('./selfCheck');
+const {
+  PET_BASE_W,
+  PET_BASE_H,
+  copyDirRecursive,
+  walkFiles,
+  isBadPreviewRel,
+  pickShipPrimarySkin,
+  isPathInsideRoot,
+  fetchBufferWithTimeout,
+} = require('./core/sharedUtils');
+
+// 全局未捕获异常兜底，防止偶发 I/O 或管道异常直接炸崩桌宠
+process.on('uncaughtException', (err) => {
+  console.error('[DesktopAzur] uncaughtException:', err?.stack || err);
+});
+process.on('unhandledRejection', (reason) => {
+  console.error('[DesktopAzur] unhandledRejection:', reason?.stack || reason);
+});
+
+// 单实例锁：防止重复双击开出多个桌宠并发写 dock.json
+const isSelfCheck = process.env.DESKTOP_AZUR_SELF_CHECK === '1';
+const gotSingleInstanceLock = isSelfCheck ? true : app.requestSingleInstanceLock();
+if (!gotSingleInstanceLock) {
+  app.quit();
+}
 
 let petWindow = null;
 let hubWindow = null;
@@ -27,29 +53,13 @@ let store = null;
 let voiceService = null;
 let supplyService = null;
 let rotationTimer = null;
-let drinkTimer = null;
-let standTimer = null;
 let isWindowLocked = false;
+let isPetHidden = false;
 let desktopSensor = null;
+let lastSensorDpiAware = true;
 const ALGWIKI_CHAR_BASE = 'https://algwiki.moe/assets/char';
 const sdFetchInFlight = new Map();
 const sdFetchFailed = new Set();
-
-async function fetchBufferWithTimeout(url, timeoutMs = 12000) {
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), timeoutMs);
-  try {
-    const res = await fetch(url, {
-      headers: { 'User-Agent': 'DesktopAzur/0.8' },
-      redirect: 'follow',
-      signal: controller.signal,
-    });
-    if (!res.ok) throw new Error(`HTTP ${res.status}`);
-    return Buffer.from(await res.arrayBuffer());
-  } finally {
-    clearTimeout(timer);
-  }
-}
 
 function parseAtlasPngNames(atlasText) {
   const pngNames = [];
@@ -81,12 +91,6 @@ function isSdSkelComplete(absSkel) {
   } catch {
     return false;
   }
-}
-
-function isBadPreviewRel(rel) {
-  if (!rel) return true;
-  const s = String(rel);
-  return s.includes('changmen_6.png') || s.includes('texture_00.png');
 }
 
 async function downloadSdPrefabToCache(prefab) {
@@ -154,8 +158,18 @@ function isIdeApp(proc, title) {
   return false;
 }
 
-function toDipRect(phys) {
+function toDipRect(phys, dpiAware = lastSensorDpiAware) {
   if (!phys) return null;
+  if (!dpiAware) {
+    // 若旧版系统传感器未能开启 DPI 感知，返回的已是逻辑坐标，不再二次除以缩放比
+    return {
+      ...phys,
+      x: Math.round(phys.x || 0),
+      y: Math.round(phys.y || 0),
+      width: Math.max(1, Math.round(phys.w || phys.width || 1)),
+      height: Math.max(1, Math.round(phys.h || phys.height || 1)),
+    };
+  }
   try {
     const r = screen.screenToDipRect(null, {
       x: Math.round(phys.x || 0),
@@ -266,19 +280,72 @@ function getDisplayFrameIntervalMs(bounds) {
   }
 }
 
-function clampPetBoundsAboveTaskbar(bounds) {
-  if (!bounds) return bounds;
-  let work = null;
-  try {
-    work = screen.getDisplayMatching(bounds).workArea;
-  } catch {
-    work = screen.getPrimaryDisplay().workArea;
+function getAllDisplaysUnionWorkArea() {
+  const displays = screen.getAllDisplays();
+  if (!displays || !displays.length) {
+    const w = screen.getPrimaryDisplay().workArea;
+    return { minX: w.x, minY: w.y, maxX: w.x + w.width, maxY: w.y + w.height };
   }
-  const maxY = Math.round(work.y + work.height - bounds.height);
-  return {
-    ...bounds,
-    y: Math.min(Math.round(bounds.y), maxY),
-  };
+  let minX = Infinity;
+  let minY = Infinity;
+  let maxX = -Infinity;
+  let maxY = -Infinity;
+  for (const d of displays) {
+    const w = d.workArea;
+    if (w.x < minX) minX = w.x;
+    if (w.y < minY) minY = w.y;
+    if (w.x + w.width > maxX) maxX = w.x + w.width;
+    if (w.y + w.height > maxY) maxY = w.y + w.height;
+  }
+  return { minX, minY, maxX, maxY };
+}
+
+/**
+ * 全边界安全约束：防止透明隐形框被拖出显示器边界（根治 Viz 屏外裁剪导致的黑块与顶栏异常）
+ * 同时确保不压住当前显示器的任务栏。
+ */
+function clampPetBoundsToDisplays(bounds) {
+  if (!bounds) return bounds;
+  const w = Math.max(1, Math.round(bounds.width));
+  const h = Math.max(1, Math.round(bounds.height));
+  const union = getAllDisplaysUnionWorkArea();
+
+  let targetWork = null;
+  try {
+    targetWork = screen.getDisplayMatching({
+      x: Math.round(bounds.x),
+      y: Math.round(bounds.y),
+      width: w,
+      height: h,
+    }).workArea;
+  } catch {
+    targetWork = screen.getPrimaryDisplay().workArea;
+  }
+
+  const maxX = Math.max(union.minX, union.maxX - w);
+  const clampedX = Math.max(union.minX, Math.min(Math.round(bounds.x), maxX));
+
+  const minY = targetWork.y;
+  const maxY = Math.max(minY, targetWork.y + targetWork.height - h);
+  const clampedY = Math.max(minY, Math.min(Math.round(bounds.y), maxY));
+
+  return { x: clampedX, y: clampedY, width: w, height: h };
+}
+
+function isRectVisibleOnAnyDisplay(bounds) {
+  if (!bounds) return false;
+  const displays = screen.getAllDisplays();
+  for (const d of displays) {
+    const w = d.workArea;
+    const overlapW = Math.min(bounds.x + bounds.width, w.x + w.width) - Math.max(bounds.x, w.x);
+    const overlapH = Math.min(bounds.y + bounds.height, w.y + w.height) - Math.max(bounds.y, w.y);
+    if (overlapW >= 120 && overlapH >= 120) return true;
+  }
+  return false;
+}
+
+function clampPetBoundsAboveTaskbar(bounds) {
+  return clampPetBoundsToDisplays(bounds);
 }
 
 function applySnapToWindow(cand, winBounds) {
@@ -381,10 +448,11 @@ function clearDockedTarget(animateFall = false) {
 
 function handleDesktopSample(raw) {
   if (!raw) return;
+  lastSensorDpiAware = raw.dpiAware !== false;
   const rawWins = Array.isArray(raw.windows) ? raw.windows : [];
-  latestDipWindows = rawWins.map(toDipRect).filter((w) => w && !isOwnDesktopAzurWindow(w));
+  latestDipWindows = rawWins.map((w) => toDipRect(w, lastSensorDpiAware)).filter((w) => w && !isOwnDesktopAzurWindow(w));
 
-  const fgDip = raw.fg ? toDipRect(raw.fg) : null;
+  const fgDip = raw.fg ? toDipRect(raw.fg, lastSensorDpiAware) : null;
   const fgProc = fgDip?.proc || '';
   const fgTitle = fgDip?.title || '';
   const isFullscreenGame = !!(fgDip && fgDip.isFullscreen && !isOwnDesktopAzurWindow(fgDip));
@@ -445,9 +513,6 @@ function handleDesktopSample(raw) {
   }
 }
 
-const PET_BASE_W = 620;
-const PET_BASE_H = 740;
-
 function clampScale(scale) {
   return Math.min(3.5, Math.max(0.35, +(Number(scale) || 1).toFixed(2)));
 }
@@ -456,35 +521,19 @@ function computePetWindowBoundsForScale(scale, curBounds = null, display = null)
   const safeScale = clampScale(scale);
   const targetDisplay = display || (curBounds ? screen.getDisplayMatching(curBounds) : screen.getPrimaryDisplay());
   const work = targetDisplay.workArea;
-  const targetW = Math.min(work.width, Math.max(PET_BASE_W, Math.round(PET_BASE_W * Math.max(1, safeScale))));
-  const targetH = Math.min(work.height, Math.max(PET_BASE_H, Math.round(PET_BASE_H * Math.max(1, safeScale))));
+  const baseW = Math.min(PET_BASE_W, work.width);
+  const baseH = Math.min(PET_BASE_H, work.height);
+  const targetW = Math.min(work.width, Math.max(baseW, Math.round(PET_BASE_W * Math.max(1, safeScale))));
+  const targetH = Math.min(work.height, Math.max(baseH, Math.round(PET_BASE_H * Math.max(1, safeScale))));
 
-  const oldW = curBounds?.width || PET_BASE_W;
-  const oldH = curBounds?.height || PET_BASE_H;
+  const oldW = curBounds?.width || targetW;
+  const oldH = curBounds?.height || targetH;
   const oldX = curBounds?.x ?? (work.x + work.width - targetW - 12);
   const oldY = curBounds?.y ?? (work.y + work.height - targetH - 6);
 
-  let nx = oldX - Math.round((targetW - oldW) / 2);
-  let ny = oldY - (targetH - oldH);
-  nx = Math.max(work.x - Math.round(targetW * 0.25), Math.min(nx, work.x + work.width - Math.round(targetW * 0.35)));
-  ny = Math.max(work.y, Math.min(ny, work.y + work.height - targetH));
-  return { x: nx, y: ny, width: targetW, height: targetH };
-}
-
-function getPetWindowHwnd() {
-  if (!petWindow || petWindow.isDestroyed() || process.platform !== 'win32') return 0;
-  try {
-    const buf = petWindow.getNativeWindowHandle();
-    if (!buf || !buf.length) return 0;
-    return buf.length >= 8 ? Number(buf.readBigUInt64LE(0)) : buf.readUInt32LE(0);
-  } catch {
-    return 0;
-  }
-}
-
-function stripPetCaption() {
-  const hwnd = getPetWindowHwnd();
-  if (hwnd > 0) desktopSensor?.stripWindowCaption?.(hwnd);
+  const nx = oldX - Math.round((targetW - oldW) / 2);
+  const ny = oldY - (targetH - oldH);
+  return clampPetBoundsToDisplays({ x: nx, y: ny, width: targetW, height: targetH });
 }
 
 function applyPetWindowScale(scale) {
@@ -495,9 +544,9 @@ function applyPetWindowScale(scale) {
     curBounds.width !== nextBounds.width ||
     curBounds.height !== nextBounds.height
   ) {
-    petWindow.setMinimumSize(PET_BASE_W, PET_BASE_H);
+    const work = screen.getDisplayMatching(nextBounds).workArea;
+    petWindow.setMinimumSize(Math.min(PET_BASE_W, work.width), Math.min(PET_BASE_H, work.height));
     petWindow.setBounds(nextBounds);
-    stripPetCaption();
     return nextBounds;
   }
   return curBounds;
@@ -589,37 +638,6 @@ function applyOpenAtLogin(enabled) {
   }
 }
 
-function getSkinSortOrder(skin) {
-  const sid = String(skin?.voiceSkinId || '').trim();
-  if (/^\d+$/.test(sid)) return Number(sid);
-  const id = String(skin?.id || '');
-  const name = String(skin?.name || '');
-  if (/default/i.test(id) || name.includes('默认')) return 0;
-  const tailMatch = id.match(/(\d+)$/);
-  if (tailMatch) return 1000000 + Number(tailMatch[1]);
-  return 99999999;
-}
-
-function pickShipPrimarySkin(ship) {
-  const skins = Array.isArray(ship?.skins) ? ship.skins : [];
-  if (!skins.length) return null;
-  if (ship.preferredSkinId) {
-    const preferred = skins.find((sk) => sk.id === ship.preferredSkinId);
-    if (preferred) return preferred;
-  }
-  const typeRank = { live2d: 0, spine: 1, static: 2 };
-  const sorted = skins.slice().sort((a, b) => {
-    const oa = getSkinSortOrder(a);
-    const ob = getSkinSortOrder(b);
-    if (oa !== ob) return oa - ob;
-    const ta = typeRank[a.type] ?? 3;
-    const tb = typeRank[b.type] ?? 3;
-    if (ta !== tb) return ta - tb;
-    return String(a.id || '').localeCompare(String(b.id || ''));
-  });
-  return sorted[0];
-}
-
 function rollPoolIntoSecretaries(data) {
   const pool = Array.isArray(data.secretaryPool) ? data.secretaryPool : [];
   if (data.rotation?.groupByShip) {
@@ -662,71 +680,6 @@ function rollPoolIntoSecretaries(data) {
   data.secretaries = shuffled.slice(0, 5).map((x) => ({ shipId: x.shipId, skinId: x.skinId }));
   data.activeSecretaryIndex = 0;
   return true;
-}
-
-const MIME_MAP = {
-  '.html': 'text/html; charset=utf-8',
-  '.js': 'application/javascript; charset=utf-8',
-  '.json': 'application/json; charset=utf-8',
-  '.png': 'image/png',
-  '.webp': 'image/webp',
-  '.jpg': 'image/jpeg',
-  '.jpeg': 'image/jpeg',
-  '.gif': 'image/gif',
-  '.svg': 'image/svg+xml',
-  '.moc3': 'application/octet-stream',
-  '.moc': 'application/octet-stream',
-  '.skel': 'application/octet-stream',
-  '.atlas': 'text/plain; charset=utf-8',
-  '.ogg': 'audio/ogg',
-  '.wav': 'audio/wav',
-  '.mp3': 'audio/mpeg',
-};
-
-function startLocalAssetServer(modelsRoot, voicesRoot) {
-  return new Promise((resolve, reject) => {
-    const absModelsRoot = path.resolve(modelsRoot);
-    const absVoicesRoot = path.resolve(voicesRoot);
-    assetServer = http.createServer((req, res) => {
-      try {
-        const reqUrl = new URL(req.url, 'http://127.0.0.1');
-        let absRoot = '';
-        let relPath = '';
-        if (reqUrl.pathname.startsWith('/models/')) {
-          absRoot = absModelsRoot;
-          relPath = decodeURIComponent(reqUrl.pathname.slice('/models/'.length));
-        } else if (reqUrl.pathname.startsWith('/voices/')) {
-          absRoot = absVoicesRoot;
-          relPath = decodeURIComponent(reqUrl.pathname.slice('/voices/'.length));
-        } else {
-          res.writeHead(404);
-          res.end('Not Found');
-          return;
-        }
-        const target = path.resolve(absRoot, relPath);
-        if (!target.startsWith(absRoot) || !fs.existsSync(target) || !fs.statSync(target).isFile()) {
-          res.writeHead(404);
-          res.end('Not Found');
-          return;
-        }
-        const ext = path.extname(target).toLowerCase();
-        res.writeHead(200, {
-          'Content-Type': MIME_MAP[ext] || 'application/octet-stream',
-          'Access-Control-Allow-Origin': '*',
-          'Cache-Control': 'no-cache',
-        });
-        fs.createReadStream(target).pipe(res);
-      } catch {
-        res.writeHead(500);
-        res.end('Server Error');
-      }
-    });
-    assetServer.on('error', reject);
-    assetServer.listen(0, '127.0.0.1', () => {
-      assetPort = assetServer.address().port;
-      resolve(assetPort);
-    });
-  });
 }
 
 function toModelUrl(relativePath) {
@@ -805,11 +758,7 @@ function broadcastState() {
 
 function restartBackgroundTimers() {
   clearInterval(rotationTimer);
-  clearInterval(drinkTimer);
-  clearInterval(standTimer);
   rotationTimer = null;
-  drinkTimer = null;
-  standTimer = null;
 
   const data = store.load();
 
@@ -832,33 +781,34 @@ function restartBackgroundTimers() {
       }
     }, ms);
   }
-
-  // 定时健康提醒暂已停用（保留定时器清理逻辑，待后续重新设计）
 }
 
 function createPetWindow() {
   const data = store.load();
   const initScale = clampScale(data.window.scale || 1);
-  const { x: workX, y: workY, width: workW, height: workH } = screen.getPrimaryDisplay().workArea;
+  const primaryWork = screen.getPrimaryDisplay().workArea;
   const initSize = computePetWindowBoundsForScale(initScale);
   const winW = initSize.width;
   const winH = initSize.height;
-  const startX = typeof data.window.x === 'number' ? data.window.x : workX + workW - winW - 12;
-  const rawStartY = typeof data.window.y === 'number' ? data.window.y : workY + workH - winH;
-  const startY = clampPetBoundsAboveTaskbar({
-    x: startX,
-    y: rawStartY,
-    width: winW,
-    height: winH,
-  }).y;
+  const rawX = typeof data.window.x === 'number' ? data.window.x : primaryWork.x + primaryWork.width - winW - 12;
+  const rawY = typeof data.window.y === 'number' ? data.window.y : primaryWork.y + primaryWork.height - winH;
+  const rawBounds = { x: rawX, y: rawY, width: winW, height: winH };
+  const safeBounds = isRectVisibleOnAnyDisplay(rawBounds)
+    ? clampPetBoundsToDisplays(rawBounds)
+    : clampPetBoundsToDisplays({
+        x: primaryWork.x + primaryWork.width - winW - 12,
+        y: primaryWork.y + primaryWork.height - winH,
+        width: winW,
+        height: winH,
+      });
 
   petWindow = new BrowserWindow({
-    width: winW,
-    height: winH,
-    minWidth: PET_BASE_W,
-    minHeight: PET_BASE_H,
-    x: startX,
-    y: startY,
+    width: safeBounds.width,
+    height: safeBounds.height,
+    minWidth: Math.min(PET_BASE_W, primaryWork.width),
+    minHeight: Math.min(PET_BASE_H, primaryWork.height),
+    x: safeBounds.x,
+    y: safeBounds.y,
     transparent: true,
     frame: false,
     thickFrame: false,
@@ -880,6 +830,7 @@ function createPetWindow() {
     },
   });
 
+  isPetHidden = false;
   if (data.window.alwaysOnTop !== false) {
     petWindow.setAlwaysOnTop(true, 'screen-saver');
   }
@@ -887,6 +838,16 @@ function createPetWindow() {
   petWindow.webContents.on('did-finish-load', () => {
     petWindow?.webContents.setZoomFactor(1);
     petWindow?.webContents.setVisualZoomLevelLimits(1, 1).catch(() => {});
+  });
+  petWindow.webContents.on('render-process-gone', (_e, details) => {
+    console.error('[DesktopAzur] petWindow render-process-gone:', details);
+    if (!app.isQuitting && petWindow && !petWindow.isDestroyed()) {
+      setTimeout(() => {
+        if (petWindow && !petWindow.isDestroyed()) {
+          petWindow.loadFile(path.join(__dirname, 'renderer', 'index.html'));
+        }
+      }, 600);
+    }
   });
   petWindow.loadFile(path.join(__dirname, 'renderer', 'index.html'));
 
@@ -905,232 +866,23 @@ function createPetWindow() {
 
   petWindow.on('blur', () => {
     stopWindowDrag(false);
-    stripPetCaption();
     petWindow?.webContents.send('window:reset-interaction');
-  });
-
-  petWindow.on('focus', () => {
-    stripPetCaption();
-  });
-
-  petWindow.on('show', () => {
-    stripPetCaption();
   });
 
   petWindow.on('closed', () => {
     petWindow = null;
   });
 
-  if (process.env.DESKTOP_AZUR_SELF_CHECK === '1') {
-    const consoleErrors = [];
-    petWindow.webContents.on('console-message', (_e, level, msg) => {
-      if (level >= 2 && !msg.includes('Insecure Content-Security-Policy')) {
-        consoleErrors.push(msg);
-      }
-    });
-    petWindow.webContents.on('did-finish-load', async () => {
-      await new Promise((r) => setTimeout(r, 1500));
-      const initialReport = await petWindow.webContents.executeJavaScript(`(() => {
-        const b = window.__debugRenderer?.getBounds?.();
-        const cx = b ? b.x + b.width / 2 : -1;
-        const cy = b ? b.y + b.height / 2 : -1;
-        const chibiHitTest = b ? !!window.__debugRenderer?.hitTest?.(cx, cy) : false;
-        const bubble = document.getElementById('bubble');
-        const bubbleTop = bubble ? parseFloat(bubble.style.top || '0') : 0;
-        const bubbleNearChibi = !!(b && bubble && !bubble.classList.contains('hidden') && bubbleTop > 200 && bubbleTop < b.y + 20);
-        return {
-          pixi: !!window.PIXI,
-          cubismCore: !!window.Live2DCubismCore,
-          live2d: !!window.PIXI?.live2d?.Live2DModel,
-          spine: !!window.PIXI?.spine?.Spine,
-          manager: !!window.RendererManager,
-          initialMode: window.__debugRenderer?.mode || '',
-          chibiBounds: b,
-          chibiHitTest,
-          hitZonesCount: (window.__debugRenderer?.getHitZonesOverlay?.() || []).length,
-          bubbleTop,
-          bubbleNearChibi,
-          shipName: document.getElementById('bubble-ship-name')?.textContent || '',
-          hasEngineBadge: !!document.getElementById('engine-badge'),
-          hasZoneBadge: !!document.getElementById('zone-badge'),
-        };
-      })()`);
-
-      // 切换为 full 模式并载入爱宕 Live2D，验证 idle 与互斥手臂透明度
-      const cur = store.load();
-      cur.window.displayMode = 'full';
-      const atagoIdx = cur.secretaries.findIndex((s) => s.shipId === 'atago');
-      if (atagoIdx >= 0) cur.activeSecretaryIndex = atagoIdx;
-      store.save(cur);
-      broadcastState();
-      await new Promise((r) => setTimeout(r, 1800));
-
-      const l2dReport = await petWindow.webContents.executeJavaScript(`(() => {
-        const ad = window.__debugRenderer?.adapter;
-        const b = ad?.getBounds?.();
-        const firstDrawable = ad?.model?.internalModel?.getDrawableIDs?.()?.[0] || '';
-        const dRect = firstDrawable ? ad?.getDrawableScreenRect?.(firstDrawable) : null;
-        return {
-          mode: window.__debugRenderer?.mode || '',
-          idleGroup: ad?.idleGroup || '',
-          part28: ad?.getPartOpacity?.('Part28'),
-          part35: ad?.getPartOpacity?.('Part35'),
-          part24: ad?.getPartOpacity?.('Part24'),
-          part27: ad?.getPartOpacity?.('Part27'),
-          modelBounds: b,
-          sampleDrawable: firstDrawable,
-          sampleDrawableRect: dRect,
-          drawableInsideBounds: !!(b && dRect && dRect.x >= b.x - 10 && dRect.y >= b.y - 10 && dRect.width > 1),
-        };
-      })()`);
-
-      // 验证动态缩放扩展窗口大小并复位
-      const boundsBefore = petWindow.getBounds();
-      const scaledBounds = applyPetWindowScale(1.6);
-      await new Promise((r) => setTimeout(r, 150));
-      const boundsAfter = petWindow.getBounds();
-      applyPetWindowScale(1.0);
-      await new Promise((r) => setTimeout(r, 120));
-      const boundsRestored = petWindow.getBounds();
-      const scaleResizeReport = {
-        before: { w: boundsBefore.width, h: boundsBefore.height },
-        scaled: { w: boundsAfter.width, h: boundsAfter.height },
-        restored: { w: boundsRestored.width, h: boundsRestored.height },
-        grew: boundsAfter.width > boundsBefore.width && boundsAfter.height > boundsBefore.height,
-        requested: scaledBounds ? { w: scaledBounds.width, h: scaledBounds.height } : null,
-      };
-
-      // 恢复默认 chibi 模式
-      cur.window.displayMode = 'chibi';
-      cur.activeSecretaryIndex = 0;
-      store.save(cur);
-
-      const st = getHydratedState();
-      const nagato = st.ships.find((s) => s.id === 'nagato');
-      const atago = st.ships.find((s) => s.id === 'atago');
-      const hasAtlasCover = st.ships.some((sh) =>
-        sh.skins.some(
-          (sk) =>
-            sk.previewRel &&
-            (sk.previewRel.includes('changmen_6.png') || sk.previewRel.includes('texture_00.png'))
-        )
-      );
-
-      let voiceCheck = { ok: false };
-      let cnVoiceCheck = { ok: false };
-      let siriusSearch = {};
-      let shinanoCheck = {};
-      let jianwuCheck = {};
-      let l2dDedupCheck = {};
-      let siriusHeadVoice = {};
-      let siriusSpecialVoice = {};
-      let l2dRulesCount = 0;
-      try {
-        voiceCheck = await voiceService.getInteraction({
-          shipId: 'nagato',
-          shipName: '长门',
-          skinId: 'nagato_spine_6',
-          voiceSkinId: '305055',
-          zone: 'head',
-        });
-        cnVoiceCheck = await voiceService.getInteraction({
-          shipId: 'atago',
-          shipName: '爱宕',
-          skinId: 'atago_l2d_2',
-          voiceSkinId: '303121',
-          zone: 'body',
-          preferredKey: 'main1',
-        });
-        const rules = await voiceService.getL2dRules('9600141');
-        l2dRulesCount = Array.isArray(rules) ? rules.length : 0;
-
-        // 验证信浓 / 建武 L2D 与全量去重（适配真分页返回结构 { items, total, hasMore }）
-        const shinanoRes = await supplyService.search({ query: '信浓', type: 'all' });
-        const shinanoList = shinanoRes.items || [];
-        const shinanoL2d = shinanoList.filter((x) => x.type === 'live2d');
-        const shinanoDefaults = shinanoList.filter((x) => x.skinName === '默认');
-        shinanoCheck = {
-          total: shinanoRes.total,
-          live2dCount: shinanoL2d.length,
-          live2dFolders: shinanoL2d.map((x) => x.payload?.folder),
-          defaultCount: shinanoDefaults.length,
-        };
-
-        const jianwuRes = await supplyService.search({ query: '建武', type: 'all' });
-        const jianwuList = jianwuRes.items || [];
-        const jianwuL2d = jianwuList.filter((x) => x.type === 'live2d');
-        jianwuCheck = {
-          total: jianwuRes.total,
-          live2dCount: jianwuL2d.length,
-          live2dFolders: jianwuL2d.map((x) => x.payload?.folder),
-        };
-
-        const allRes = await supplyService.search({ query: '', type: 'all', sort: 'rarity', limit: 60 });
-        const allL2dRes = await supplyService.search({ query: '', type: 'live2d', limit: 200 });
-        const allL2d = allL2dRes.items || [];
-        const hxCount = allL2d.filter((x) => /_hx$/i.test(x.payload?.folder || '')).length;
-        const emileCount = allL2d.filter((x) => /aimierbeierding_3/i.test(x.payload?.folder || '')).length;
-        l2dDedupCheck = {
-          indexSource: supplyService.getMeta().source,
-          indexStats: supplyService.getMeta().stats,
-          allTotal: allRes.total,
-          firstAllRarity: allRes.items?.[0]?.rarity || '',
-          firstAllType: allRes.items?.[0]?.type || '',
-          returnedL2d: allL2d.length,
-          l2dTotal: allL2dRes.total,
-          hxCount,
-          emile3Count: emileCount,
-        };
-
-        // 验证天狼星 Live2D 与静态立绘完整脸部
-        const sRes = await supplyService.search({ query: '天狼星', type: 'all' });
-        const sList = sRes.items || [];
-        const sL2d = sList.filter((x) => x.type === 'live2d');
-        siriusSearch = {
-          total: sRes.total,
-          live2dCount: sL2d.length,
-        };
-
-        siriusHeadVoice = await voiceService.getInteraction({
-          shipName: '天狼星',
-          voiceSkinId: '202208',
-          zone: 'head',
-        });
-        siriusSpecialVoice = await voiceService.getInteraction({
-          shipName: '天狼星',
-          voiceSkinId: '202208',
-          zone: 'special',
-        });
-      } catch (err) {
-        voiceCheck = { ok: false, error: err?.message };
-      }
-
-      console.log(
-        'SELF_CHECK_REPORT=' +
-          JSON.stringify({
-            ...initialReport,
-            initialDisplayMode: initialReport.initialMode,
-            voiceVolume: st.window?.voiceVolume,
-            l2dReport,
-            scaleResizeReport,
-            dockShips: st.ships.length,
-            nagatoSkins: nagato?.skins?.length || 0,
-            atagoSkins: atago?.skins?.length || 0,
-            hasAtlasCover,
-            secretaries: st.secretaries.length,
-            voiceCheck,
-            cnVoiceCheck,
-            l2dRulesCount,
-            shinanoCheck,
-            jianwuCheck,
-            l2dDedupCheck,
-            siriusSearch,
-            siriusHeadVoice,
-            siriusSpecialVoice,
-            consoleErrors,
-          })
-      );
-      app.quit();
+  if (isSelfCheck) {
+    attachSelfCheck({
+      app,
+      petWindow,
+      store,
+      voiceService,
+      supplyService,
+      broadcastState,
+      applyPetWindowScale,
+      getHydratedState,
     });
   }
 }
@@ -1186,10 +938,34 @@ function openHubWindow(tab = 'dock') {
   });
 }
 
+/**
+ * 无 DWM 销毁式隐藏/显示：通过 setOpacity + 锁定穿透 + 暂停渲染循环实现，
+ * 彻底避免 Windows 下 SW_HIDE -> SW_SHOWNOACTIVATE 重建透明窗口引发的顶部系统框与屏外黑块。
+ */
+function setPetVisible(visible) {
+  if (!petWindow || petWindow.isDestroyed()) return;
+  const nextHidden = !visible;
+  isPetHidden = nextHidden;
+  if (nextHidden) {
+    stopWindowDrag(false);
+    petWindow.setOpacity(0);
+    petWindow.setIgnoreMouseEvents(true);
+    petWindow.webContents.send('window:reset-interaction');
+    petWindow.webContents.send('pet:visibility-change', { visible: false });
+  } else {
+    const safeBounds = clampPetBoundsToDisplays(petWindow.getBounds());
+    petWindow.setBounds(safeBounds);
+    petWindow.setOpacity(1);
+    petWindow.setIgnoreMouseEvents(true, { forward: true });
+    if (!petWindow.isVisible()) petWindow.showInactive();
+    petWindow.webContents.send('pet:visibility-change', { visible: true });
+  }
+  updateTrayMenu();
+}
+
 function togglePetVisibility() {
-  if (!petWindow) return;
-  if (petWindow.isVisible()) petWindow.hide();
-  else petWindow.showInactive();
+  if (!petWindow || petWindow.isDestroyed()) return;
+  setPetVisible(isPetHidden || !petWindow.isVisible());
 }
 
 function switchNextSecretary() {
@@ -1265,25 +1041,6 @@ function createTray() {
 }
 
 // 本地手动导入文件夹或图片到指定舰娘
-function copyDirRecursive(src, dest) {
-  fs.mkdirSync(dest, { recursive: true });
-  for (const entry of fs.readdirSync(src, { withFileTypes: true })) {
-    const s = path.join(src, entry.name);
-    const d = path.join(dest, entry.name);
-    if (entry.isDirectory()) copyDirRecursive(s, d);
-    else if (entry.isFile()) fs.copyFileSync(s, d);
-  }
-}
-
-function walkFiles(dir, out = []) {
-  for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
-    const full = path.join(dir, entry.name);
-    if (entry.isDirectory()) walkFiles(full, out);
-    else if (entry.isFile()) out.push(full);
-  }
-  return out;
-}
-
 async function importLocalFolderToDock(shipNameInput) {
   const parentWin = hubWindow && !hubWindow.isDestroyed() ? hubWindow : petWindow;
   const picked = await dialog.showOpenDialog(parentWin, {
@@ -1366,19 +1123,21 @@ function setupIpc() {
   ipcMain.handle('state:get', () => getHydratedState());
 
   ipcMain.on('window:set-ignore-mouse', (_e, ignore) => {
-    if (!petWindow) return;
+    if (!petWindow || petWindow.isDestroyed()) return;
+    if (isPetHidden) {
+      petWindow.setIgnoreMouseEvents(true);
+      return;
+    }
     if (ignore) petWindow.setIgnoreMouseEvents(true, { forward: true });
     else petWindow.setIgnoreMouseEvents(false);
   });
 
   ipcMain.on('window:set-focusable', (_e, focusable) => {
     if (!petWindow || petWindow.isDestroyed()) return;
-    const next = !!focusable;
+    const next = !!focusable && !isPetHidden;
     petWindow.setFocusable(next);
     if (next) {
       petWindow.focus();
-    } else {
-      stripPetCaption();
     }
   });
 
@@ -1436,7 +1195,7 @@ function setupIpc() {
     dragCharRect = null;
   });
 
-  ipcMain.handle('window:hide', () => petWindow?.hide());
+  ipcMain.handle('window:hide', () => setPetVisible(false));
   ipcMain.handle('hub:open', (_e, tab = 'dock') => openHubWindow(tab));
 
   ipcMain.handle('window:save-scale', (_e, scale) => {
@@ -1664,6 +1423,9 @@ function setupIpc() {
         }
       };
 
+      const shipPatches = new Map();
+      const skinPatches = new Map();
+
       for (let i = 0; i < entries.length; i++) {
         const { ship, skin } = entries[i];
         sendProgress(i + 1, ship.name || '', skin.name || '', '检查中');
@@ -1676,30 +1438,29 @@ function setupIpc() {
         const matchShip = matchSkin || byShipName.get(ship.name) || null;
 
         // 1. 补全舰娘元数据
-        let shipMetaChanged = false;
+        const shipPatch = {};
         if (matchShip) {
           if ((!ship.faction || ship.faction === '未知') && matchShip.faction) {
-            ship.faction = matchShip.faction;
-            shipMetaChanged = true;
+            shipPatch.faction = matchShip.faction;
           }
           if ((!ship.shipType || ship.shipType === '其他') && matchShip.shipType) {
-            ship.shipType = matchShip.shipType;
-            shipMetaChanged = true;
+            shipPatch.shipType = matchShip.shipType;
           }
           if (!ship.rarity && matchShip.rarity) {
-            ship.rarity = matchShip.rarity;
-            shipMetaChanged = true;
+            shipPatch.rarity = matchShip.rarity;
           }
           if (!ship.gid && matchShip.gid) {
-            ship.gid = matchShip.gid;
-            shipMetaChanged = true;
+            shipPatch.gid = matchShip.gid;
           }
         }
-        if (shipMetaChanged) {
+        if (Object.keys(shipPatch).length) {
+          shipPatches.set(ship.id, { ...(shipPatches.get(ship.id) || {}), ...shipPatch });
+          Object.assign(ship, shipPatch);
           updatedMeta += 1;
           changed = true;
         }
 
+        const skinPatch = {};
         // 2. 补全 voiceSkinId
         if (!skin.voiceSkinId) {
           const resolvedVsid =
@@ -1712,7 +1473,8 @@ function setupIpc() {
             }) ||
             '';
           if (resolvedVsid) {
-            skin.voiceSkinId = String(resolvedVsid);
+            skinPatch.voiceSkinId = String(resolvedVsid);
+            skin.voiceSkinId = skinPatch.voiceSkinId;
             updatedMeta += 1;
             changed = true;
           }
@@ -1739,7 +1501,7 @@ function setupIpc() {
               }
             }
             if (fetched) {
-              skin.chibiSpineEntryRel = fetched;
+              skinPatch.chibiSpineEntryRel = fetched;
               updatedSd += 1;
               changed = true;
             } else {
@@ -1758,7 +1520,7 @@ function setupIpc() {
           sendProgress(i + 1, ship.name || '', skin.name || '', '补全封面');
           const relCover = await saveAssetFromUrl(coverUrl, safeSkinDir, 'cover.png');
           if (relCover) {
-            skin.previewRel = relCover;
+            skinPatch.previewRel = relCover;
             updatedCover += 1;
             changed = true;
           }
@@ -1769,15 +1531,29 @@ function setupIpc() {
           sendProgress(i + 1, ship.name || '', skin.name || '', '补全 Q 版图');
           const relChibi = await saveAssetFromUrl(chibiUrl, safeSkinDir, 'chibi.png');
           if (relChibi) {
-            skin.chibiRel = relChibi;
+            skinPatch.chibiRel = relChibi;
             updatedChibi += 1;
             changed = true;
           }
         }
+
+        if (Object.keys(skinPatch).length) {
+          skinPatches.set(`${ship.id}::${skin.id}`, skinPatch);
+        }
       }
 
       if (changed) {
-        store.save(data);
+        // 并发安全合并：重新读取最新磁盘状态再打补丁，避免覆盖用户在同步期间的设置/切舰操作
+        const latest = store.load();
+        for (const ship of latest.ships || []) {
+          const sp = shipPatches.get(ship.id);
+          if (sp) Object.assign(ship, sp);
+          for (const skin of ship.skins || []) {
+            const skp = skinPatches.get(`${ship.id}::${skin.id}`);
+            if (skp) Object.assign(skin, skp);
+          }
+        }
+        store.save(latest);
         broadcastState();
       }
 
@@ -1846,6 +1622,7 @@ function setupIpc() {
   ipcMain.handle('dock:delete-skin', (_e, { shipId, skinId }) => {
     const data = store.load();
     const ship = data.ships.find((s) => s.id === shipId);
+    const removedSkin = ship?.skins.find((sk) => sk.id === skinId) || null;
     if (ship) {
       ship.skins = ship.skins.filter((sk) => sk.id !== skinId);
       if (ship.preferredSkinId === skinId) ship.preferredSkinId = '';
@@ -1859,6 +1636,39 @@ function setupIpc() {
     }
     if (data.activeSecretaryIndex >= data.secretaries.length) data.activeSecretaryIndex = 0;
     store.save(data);
+
+    // 清理不再被任何剩余皮肤引用的本地下载/导入目录，防止 userData/models 无限膨胀
+    if (removedSkin) {
+      try {
+        const remainingTopDirs = new Set();
+        const collectTopDir = (rel) => {
+          if (!rel) return '';
+          const parts = String(rel).split(/[\\/]+/).filter(Boolean);
+          return parts[0] || '';
+        };
+        for (const sh of data.ships || []) {
+          for (const sk of sh.skins || []) {
+            for (const rel of [sk.relativeEntry, ...(sk.relativePaths || []), sk.previewRel, sk.chibiRel, sk.chibiSpineEntryRel]) {
+              const top = collectTopDir(rel);
+              if (top) remainingTopDirs.add(top);
+            }
+          }
+        }
+        const candidates = [
+          removedSkin.relativeEntry,
+          ...(removedSkin.relativePaths || []),
+        ]
+          .map(collectTopDir)
+          .filter((d) => d && /^(dl_|local_|chibi_spine_)/.test(d) && !remainingTopDirs.has(d));
+        for (const dirName of new Set(candidates)) {
+          const absDir = path.join(store.modelsRoot, dirName);
+          if (isPathInsideRoot(store.modelsRoot, absDir) && fs.existsSync(absDir)) {
+            fs.rmSync(absDir, { recursive: true, force: true });
+          }
+        }
+      } catch {}
+    }
+
     broadcastState();
     return true;
   });
@@ -2118,6 +1928,15 @@ function setupIpc() {
       return { ok: true, reply: pool[Math.floor(Math.random() * pool.length)] };
     }
 
+    const safeHistory = Array.isArray(history)
+      ? history
+          .filter((m) => m && (m.role === 'user' || m.role === 'assistant') && typeof m.content === 'string')
+          .slice(-8)
+          .map((m) => ({ role: m.role, content: m.content.slice(0, 1200) }))
+      : [];
+
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 30000);
     try {
       const endpoint = `${(data.ai.baseUrl || 'https://api.deepseek.com/v1').replace(/\/+$/, '')}/chat/completions`;
       const res = await fetch(endpoint, {
@@ -2128,55 +1947,69 @@ function setupIpc() {
         },
         body: JSON.stringify({
           model: data.ai.model || 'deepseek-chat',
-          messages: [{ role: 'system', content: systemPrompt }, ...history.slice(-8), { role: 'user', content: message }],
+          messages: [{ role: 'system', content: systemPrompt }, ...safeHistory, { role: 'user', content: String(message || '').slice(0, 1500) }],
           temperature: 0.8,
           max_tokens: 180,
         }),
+        signal: controller.signal,
       });
       if (!res.ok) return { ok: false, error: `HTTP ${res.status}` };
       const json = await res.json();
       return { ok: true, reply: json?.choices?.[0]?.message?.content?.trim() || '……' };
     } catch (err) {
+      if (err?.name === 'AbortError') return { ok: false, error: '请求超时，请检查网络或接口地址' };
       return { ok: false, error: err?.message || '网络请求失败' };
+    } finally {
+      clearTimeout(timer);
     }
   });
 }
 
-app.whenReady().then(async () => {
-  const bundledSamples = path.join(process.resourcesPath, 'samples');
-  const bundledDataCandidates = [
-    path.join(process.resourcesPath, 'data'),
-    path.join(process.cwd(), 'data'),
-  ];
-  const bundledDataDir = bundledDataCandidates.find((d) => fs.existsSync(d)) || '';
-  const userDataDir = app.getPath('userData');
-  store = createDockStore(userDataDir, bundledSamples);
-  const initData = store.seedInitialSamplesIfEmpty();
-  isWindowLocked = !!initData?.window?.isLocked;
-  if (
-    process.env.DESKTOP_AZUR_SELF_CHECK !== '1' &&
-    typeof initData?.window?.openAtLogin === 'boolean'
-  ) {
-    applyOpenAtLogin(initData.window.openAtLogin);
-  }
-  voiceService = new VoiceService(userDataDir, bundledDataDir);
-  supplyService = new SupplyService(userDataDir, bundledDataDir);
+if (gotSingleInstanceLock) {
+  app.on('second-instance', () => {
+    if (petWindow && !petWindow.isDestroyed()) {
+      setPetVisible(true);
+    }
+    if (hubWindow && !hubWindow.isDestroyed() && hubWindow.isVisible()) {
+      openHubWindow('dock');
+    }
+  });
 
-  await startLocalAssetServer(store.modelsRoot, voiceService.voicesRoot);
-  setupIpc();
-  createPetWindow();
-  createTray();
-  restartBackgroundTimers();
-  if (process.env.DESKTOP_AZUR_SELF_CHECK !== '1') {
-    desktopSensor = new DesktopSensor();
-    desktopSensor.on('sample', handleDesktopSample);
-    desktopSensor.start();
-    stripPetCaption();
-  }
-  globalShortcut.register('CommandOrControl+Shift+H', togglePetVisibility);
-  powerMonitor.on('unlock-screen', () => petWindow?.webContents.send('pet:welcome-back'));
-  powerMonitor.on('resume', () => petWindow?.webContents.send('pet:welcome-back'));
-});
+  app.whenReady().then(async () => {
+    const bundledSamples = path.join(process.resourcesPath, 'samples');
+    const bundledDataCandidates = [
+      path.join(process.resourcesPath, 'data'),
+      path.join(process.cwd(), 'data'),
+    ];
+    const bundledDataDir = bundledDataCandidates.find((d) => fs.existsSync(d)) || '';
+    const userDataDir = app.getPath('userData');
+    store = createDockStore(userDataDir, bundledSamples);
+    const initData = store.seedInitialSamplesIfEmpty();
+    isWindowLocked = !!initData?.window?.isLocked;
+    if (!isSelfCheck && typeof initData?.window?.openAtLogin === 'boolean') {
+      applyOpenAtLogin(initData.window.openAtLogin);
+    }
+    voiceService = new VoiceService(userDataDir, bundledDataDir);
+    supplyService = new SupplyService(userDataDir, bundledDataDir);
+
+    const srv = await startLocalAssetServer(store.modelsRoot, voiceService.voicesRoot);
+    assetServer = srv.server;
+    assetPort = srv.port;
+
+    setupIpc();
+    createPetWindow();
+    createTray();
+    restartBackgroundTimers();
+    if (!isSelfCheck) {
+      desktopSensor = new DesktopSensor();
+      desktopSensor.on('sample', handleDesktopSample);
+      desktopSensor.start();
+    }
+    globalShortcut.register('CommandOrControl+Shift+H', togglePetVisibility);
+    powerMonitor.on('unlock-screen', () => petWindow?.webContents.send('pet:welcome-back'));
+    powerMonitor.on('resume', () => petWindow?.webContents.send('pet:welcome-back'));
+  });
+}
 
 app.on('will-quit', () => {
   globalShortcut.unregisterAll();
@@ -2186,8 +2019,6 @@ app.on('will-quit', () => {
   desktopSensor = null;
   clearTimeout(movedSaveTimer);
   clearInterval(rotationTimer);
-  clearInterval(drinkTimer);
-  clearInterval(standTimer);
   if (assetServer) assetServer.close();
 });
 

@@ -1,9 +1,16 @@
 const { contextBridge, ipcRenderer } = require('electron');
 
+function subscribe(channel, cb) {
+  if (typeof cb !== 'function') return () => {};
+  const handler = (_e, ...args) => cb(...args);
+  ipcRenderer.on(channel, handler);
+  return () => ipcRenderer.removeListener(channel, handler);
+}
+
 contextBridge.exposeInMainWorld('desktopAzur', {
   // 公共状态
   getState: () => ipcRenderer.invoke('state:get'),
-  onStateUpdated: (cb) => ipcRenderer.on('state:updated', (_e, state) => cb(state)),
+  onStateUpdated: (cb) => subscribe('state:updated', cb),
 
   // 桌宠窗口控制
   setIgnoreMouse: (ignore) => ipcRenderer.send('window:set-ignore-mouse', ignore),
@@ -17,13 +24,14 @@ contextBridge.exposeInMainWorld('desktopAzur', {
   toggleHitZones: () => ipcRenderer.invoke('window:toggle-hit-zones'),
   toggleDnd: () => ipcRenderer.invoke('window:toggle-dnd'),
   openHub: (tab) => ipcRenderer.invoke('hub:open', tab),
-  onRemind: (cb) => ipcRenderer.on('pet:remind', (_e, msg) => cb(msg)),
-  onOathVoice: (cb) => ipcRenderer.on('pet:oath-voice', (_e, payload) => cb(payload)),
-  onWelcomeBack: (cb) => ipcRenderer.on('pet:welcome-back', () => cb()),
-  onResetInteraction: (cb) => ipcRenderer.on('window:reset-interaction', () => cb()),
-  onDesktopContext: (cb) => ipcRenderer.on('pet:desktop-context', (_e, ctx) => cb(ctx)),
-  onDockState: (cb) => ipcRenderer.on('pet:dock-state', (_e, info) => cb(info)),
-  onSnapPreview: (cb) => ipcRenderer.on('pet:snap-preview', (_e, info) => cb(info)),
+  onRemind: (cb) => subscribe('pet:remind', cb),
+  onOathVoice: (cb) => subscribe('pet:oath-voice', cb),
+  onWelcomeBack: (cb) => subscribe('pet:welcome-back', cb),
+  onResetInteraction: (cb) => subscribe('window:reset-interaction', cb),
+  onDesktopContext: (cb) => subscribe('pet:desktop-context', cb),
+  onDockState: (cb) => subscribe('pet:dock-state', cb),
+  onSnapPreview: (cb) => subscribe('pet:snap-preview', cb),
+  onVisibilityChange: (cb) => subscribe('pet:visibility-change', cb),
 
   // 语音、互动规则与封面
   getInteractionVoice: (payload) => ipcRenderer.invoke('voice:get-interaction', payload),
@@ -34,7 +42,7 @@ contextBridge.exposeInMainWorld('desktopAzur', {
   importChibiSpine: (payload) => ipcRenderer.invoke('dock:import-chibi-spine', payload),
   ensureChibiSpine: (payload) => ipcRenderer.invoke('dock:ensure-chibi-spine', payload),
   syncDockMissingAssets: () => ipcRenderer.invoke('dock:sync-missing-assets'),
-  onDockSyncProgress: (cb) => ipcRenderer.on('dock:sync-progress', (_e, data) => cb(data)),
+  onDockSyncProgress: (cb) => subscribe('dock:sync-progress', cb),
 
   // 船坞与秘书舰
   activateSkin: (payload) => ipcRenderer.invoke('dock:activate-skin', payload),
@@ -56,12 +64,12 @@ contextBridge.exposeInMainWorld('desktopAzur', {
   searchSupply: (payload) => ipcRenderer.invoke('supply:search', payload),
   refreshSupplyIndex: () => ipcRenderer.invoke('supply:refresh-index'),
   downloadSupply: (item) => ipcRenderer.invoke('supply:download', item),
-  onSupplyProgress: (cb) => ipcRenderer.on('supply:progress', (_e, data) => cb(data)),
+  onSupplyProgress: (cb) => subscribe('supply:progress', cb),
 
   // 设置与 AI
   saveSettings: (patch) => ipcRenderer.invoke('settings:save', patch),
   chatWithAI: (payload) => ipcRenderer.invoke('ai:chat', payload),
 
   // 港区中心标签切换
-  onHubSwitchTab: (cb) => ipcRenderer.on('hub:switch-tab', (_e, tab) => cb(tab)),
+  onHubSwitchTab: (cb) => subscribe('hub:switch-tab', cb),
 });
