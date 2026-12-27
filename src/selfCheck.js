@@ -49,9 +49,13 @@ function attachSelfCheck({
           if (!r?.setTargetFPS) return false;
           r.setTargetFPS(60);
           const min60 = r.app?.ticker?._minElapsedMS ?? -1;
+          r.setTargetFPS(144);
+          const min144 = r.app?.ticker?._minElapsedMS ?? -1;
+          r.setTargetFPS(240);
+          const min240 = r.app?.ticker?._minElapsedMS ?? -1;
           r.setTargetFPS(0);
           const max0 = r.app?.ticker?.maxFPS ?? -1;
-          return min60 === 15 && max0 === 0;
+          return min60 === 15 && min144 === 5 && min240 === 3 && max0 === 0;
         })(),
         hitZonesCount: (window.__debugRenderer?.getHitZonesOverlay?.() || []).length,
         bubbleTop,
@@ -262,7 +266,7 @@ function attachSelfCheck({
         hasMailNotifyInWindow: typeof st.window?.mailNotify === 'boolean',
         hasMailNotifyInHubHtml: hubHtml.includes('win-mail-notify'),
         hasTargetFpsInWindow: typeof st.window?.targetFPS === 'number',
-        hasTargetFpsInHubHtml: hubHtml.includes('win-target-fps'),
+        hasTargetFpsInHubHtml: hubHtml.includes('win-target-fps') && hubHtml.includes('value="240"'),
       };
       const nagatoMvp = await voiceService.getInteraction({ shipName: '长门', voiceSkinId: '305050', zone: 'mvp' });
       const nagatoCheer = await voiceService.getInteraction({ shipName: '长门', voiceSkinId: '305050', zone: 'battle_cheer' });

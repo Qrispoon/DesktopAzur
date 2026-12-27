@@ -71,7 +71,7 @@ function createDockStore(userDataDir, bundledSamplesDir) {
     if (winMerged.bubbleTheme !== 'dark' && winMerged.bubbleTheme !== 'light') {
       winMerged.bubbleTheme = 'light';
     }
-    const allowedFps = [0, 30, 60, 90, 120];
+    const allowedFps = [0, 30, 60, 120, 144, 165, 240];
     winMerged.targetFPS = allowedFps.includes(Number(winMerged.targetFPS))
       ? Number(winMerged.targetFPS)
       : 0;

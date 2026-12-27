@@ -157,7 +157,7 @@ window.RendererManager = class RendererManager {
 
   setTargetFPS(fps) {
     const n = Number(fps);
-    const allowed = [0, 30, 60, 90, 120];
+    const allowed = [0, 30, 60, 120, 144, 165, 240];
     const safe = allowed.includes(n) ? n : 0;
     this.targetFPS = safe;
     if (!this.app?.ticker) return;
