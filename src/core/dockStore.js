@@ -40,6 +40,7 @@ function createDockStore(userDataDir, bundledSamplesDir) {
       activityAware: true,
       mailNotify: true,
       targetFPS: 0,
+      preferDiscreteGpu: false,
       bubbleTheme: 'light', // 'light' | 'dark'
     },
     l2dStates: {},
@@ -75,6 +76,7 @@ function createDockStore(userDataDir, bundledSamplesDir) {
     winMerged.targetFPS = allowedFps.includes(Number(winMerged.targetFPS))
       ? Number(winMerged.targetFPS)
       : 0;
+    winMerged.preferDiscreteGpu = !!winMerged.preferDiscreteGpu;
     const rawBySkin = parsed.voicePoolConfig?.bySkin;
     const ships = Array.isArray(parsed.ships)
       ? parsed.ships.map((s) => {

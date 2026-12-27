@@ -850,6 +850,8 @@ function renderSettings(force = false) {
   if (openAtLoginEl) openAtLoginEl.checked = !!appState?.window?.openAtLogin;
   const autoHideFsEl = document.getElementById('win-autohide-fs');
   if (autoHideFsEl) autoHideFsEl.checked = !!appState?.window?.autoHideFullscreen;
+  const preferDgpuEl = document.getElementById('win-prefer-dgpu');
+  if (preferDgpuEl) preferDgpuEl.checked = !!appState?.window?.preferDiscreteGpu;
   const actAwareEl = document.getElementById('win-activity-aware');
   if (actAwareEl) actAwareEl.checked = appState?.window?.activityAware !== false;
   const mailNotifyEl = document.getElementById('win-mail-notify');
@@ -1049,6 +1051,22 @@ function appendSupplyCards(items, listEl) {
         <button class="btn-primary">⬇️ 下载</button>
       </div>
     `;
+    const thumbImg = card.querySelector('.supply-thumb img');
+    if (thumbImg) {
+      const fallbackUrl = isSafeCover(item.fallbackPreviewUrl) ? item.fallbackPreviewUrl : '';
+      let triedFallback = false;
+      thumbImg.addEventListener('error', () => {
+        if (!triedFallback && fallbackUrl && thumbImg.getAttribute('src') !== fallbackUrl) {
+          triedFallback = true;
+          thumbImg.src = fallbackUrl;
+          return;
+        }
+        const ph = document.createElement('div');
+        ph.className = 'supply-placeholder';
+        ph.textContent = item.shipName || '';
+        thumbImg.replaceWith(ph);
+      });
+    }
     const btn = card.querySelector('button');
     btn.dataset.supplyId = item.supplyId;
     btn.onclick = async () => {
@@ -1318,6 +1336,7 @@ document.getElementById('btn-save-settings').addEventListener('click', async () 
       isLocked: document.getElementById('win-locked').checked,
       openAtLogin: !!document.getElementById('win-open-at-login')?.checked,
       autoHideFullscreen: !!document.getElementById('win-autohide-fs')?.checked,
+      preferDiscreteGpu: !!document.getElementById('win-prefer-dgpu')?.checked,
       activityAware: document.getElementById('win-activity-aware')?.checked !== false,
       mailNotify: document.getElementById('win-mail-notify')?.checked !== false,
       targetFPS: Number(document.getElementById('win-target-fps')?.value) || 0,

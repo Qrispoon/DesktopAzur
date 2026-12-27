@@ -18,6 +18,7 @@ contextBridge.exposeInMainWorld('desktopAzur', {
   moveBy: (dx, dy) => ipcRenderer.send('window:move-by', dx, dy),
   startDrag: (charRect) => ipcRenderer.send('window:drag-start', charRect),
   endDrag: (charRect) => ipcRenderer.send('window:drag-end', charRect),
+  reportCharRect: (charRect) => ipcRenderer.send('window:char-rect', charRect),
   hideWindow: () => ipcRenderer.invoke('window:hide'),
   saveScale: (scale) => ipcRenderer.invoke('window:save-scale', scale),
   setDisplayMode: (mode) => ipcRenderer.invoke('window:set-display-mode', mode),

@@ -15,6 +15,9 @@ window.RendererManager = class RendererManager {
     this.width = mountEl.clientWidth || 620;
     this.height = mountEl.clientHeight || 740;
     const dpr = Math.max(1, Math.min(window.devicePixelRatio || 1, 2));
+    const preferDiscreteGpu = new URLSearchParams(window.location.search).get('preferDiscreteGpu') === '1';
+    this.powerPreference = preferDiscreteGpu ? 'high-performance' : 'default';
+    this.resolution = dpr;
 
     this.app = new PIXI.Application({
       width: this.width,
@@ -23,6 +26,7 @@ window.RendererManager = class RendererManager {
       antialias: true,
       autoDensity: true,
       resolution: dpr,
+      powerPreference: this.powerPreference,
       // 严禁开启 preserveDrawingBuffer: true，否则 Windows ANGLE 禁用 Flip-Model 交换链极易在隐藏/出屏后残留永久黑块
       preserveDrawingBuffer: false,
     });
@@ -46,9 +50,12 @@ window.RendererManager = class RendererManager {
     this.lastDescriptor = null;
     this.lastOptions = null;
     this.onContextRestored = null;
+    this.contextLost = false;
+    this.contextLostTimer = null;
 
     this.app.view.addEventListener('webglcontextlost', (e) => {
       e.preventDefault();
+      this.contextLost = true;
       this.log('ERROR', 'WEBGL', 'WebGL 上下文丢失 (webglcontextlost)', {
         mode: this.mode,
         width: this.width,
@@ -58,12 +65,29 @@ window.RendererManager = class RendererManager {
       try {
         this.app.ticker.stop();
       } catch {}
+      clearTimeout(this.contextLostTimer);
+      this.contextLostTimer = setTimeout(() => {
+        this.contextLostTimer = null;
+        if (!this.contextLost || this.suspended) return;
+        this.log('WARN', 'WEBGL', 'WebGL 上下文丢失超时未派发恢复事件，尝试主动重建模型');
+        if (typeof this.onContextRestored === 'function') {
+          this.onContextRestored();
+        } else if (this.lastDescriptor) {
+          this.loadModel(this.lastDescriptor, this.lastOptions || {}).catch(() => {});
+        }
+      }, 4500);
     });
     this.app.view.addEventListener('webglcontextrestored', () => {
+      clearTimeout(this.contextLostTimer);
+      this.contextLostTimer = null;
+      this.contextLost = false;
       this.log('WARN', 'WEBGL', 'WebGL 上下文已恢复 (webglcontextrestored)', {
         mode: this.mode,
         suspended: this.suspended,
       });
+      try {
+        window.PIXI?.utils?.clearTextureCache?.();
+      } catch {}
       if (!this.suspended) {
         try {
           this.app.ticker.start();
@@ -134,6 +158,7 @@ window.RendererManager = class RendererManager {
         stageHeight: this.height,
         canvasPixelW: this.app?.view?.width || 0,
         canvasPixelH: this.app?.view?.height || 0,
+        powerPreference: this.powerPreference,
         preserveDrawingBuffer: false,
         maxFPS: this.app?.ticker?.maxFPS,
       });
@@ -150,8 +175,14 @@ window.RendererManager = class RendererManager {
       mode: this.mode,
     });
     try {
-      if (next) this.app.ticker.stop();
-      else this.app.ticker.start();
+      if (next) {
+        this.app.ticker.stop();
+      } else if (!this.contextLost) {
+        this.app.ticker.start();
+        try {
+          this.app.renderer.render(this.app.stage);
+        } catch {}
+      }
     } catch {}
   }
 
@@ -275,10 +306,15 @@ window.RendererManager = class RendererManager {
   resize(width, height) {
     const w = Math.max(1, Math.round(width || this.mountEl.clientWidth || 620));
     const h = Math.max(1, Math.round(height || this.mountEl.clientHeight || 740));
-    if (w === this.width && h === this.height) return;
+    const nextDpr = Math.max(1, Math.min(window.devicePixelRatio || 1, 2));
+    if (w === this.width && h === this.height && nextDpr === this.resolution) return;
     this.width = w;
     this.height = h;
-    this.app.renderer.resize(w, h);
+    this.resolution = nextDpr;
+    if (this.app?.renderer) {
+      this.app.renderer.resolution = nextDpr;
+      this.app.renderer.resize(w, h);
+    }
     this.adapter?.setStageSize?.(w, h);
     this.log('INFO', 'RENDER', '渲染画布尺寸变更', {
       width: w,

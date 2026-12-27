@@ -51,6 +51,19 @@ if (!gotSingleInstanceLock) {
   app.quit();
 }
 
+// 启动前读取独显偏好开关，必须在 app.whenReady() 前注入 Chromium 启动参数
+let preferDiscreteGpu = false;
+try {
+  const earlyDockPath = path.join(app.getPath('userData'), 'dock.json');
+  if (fs.existsSync(earlyDockPath)) {
+    const earlyDock = JSON.parse(fs.readFileSync(earlyDockPath, 'utf-8'));
+    preferDiscreteGpu = !!earlyDock?.window?.preferDiscreteGpu;
+  }
+} catch {}
+if (preferDiscreteGpu) {
+  app.commandLine.appendSwitch('force_high_performance_gpu');
+}
+
 let petWindow = null;
 let hubWindow = null;
 let tray = null;
@@ -71,6 +84,11 @@ let isWindowLocked = false;
 let isPetHiddenByUser = false;
 let isPetHiddenByFullscreen = false;
 let isPetHidden = false;
+let lastMouseIgnore = true;
+let lastRendererMouseIpcAt = 0;
+let cursorGuardTimer = null;
+let lastCursorGuardLogAt = 0;
+let resumeReinforceTimer = null;
 let mediaFalseStreak = 0;
 let lastSmoothedMedia = false;
 let lastMediaSource = '';
@@ -1046,6 +1064,7 @@ function createPetWindow() {
   });
 
   isPetHidden = false;
+  lastMouseIgnore = true;
   if (data.window.alwaysOnTop !== false) {
     petWindow.setAlwaysOnTop(true, 'screen-saver');
   }
@@ -1053,6 +1072,10 @@ function createPetWindow() {
   petWindow.webContents.on('did-finish-load', () => {
     petWindow?.webContents.setZoomFactor(1);
     petWindow?.webContents.setVisualZoomLevelLimits(1, 1).catch(() => {});
+    if (petWindow && !petWindow.isDestroyed() && !isPetHidden) {
+      petWindow.setIgnoreMouseEvents(true, { forward: true });
+      lastMouseIgnore = true;
+    }
   });
   petWindow.webContents.on('console-message', (_e, level, msg, line, sourceId) => {
     if (level >= 1 && !String(msg || '').includes('Insecure Content-Security-Policy')) {
@@ -1060,18 +1083,25 @@ function createPetWindow() {
       logger?.[lvl === 'ERROR' ? 'error' : 'warn']('CONSOLE', msg, { line, sourceId });
     }
   });
+  const rendererLoadOpts = preferDiscreteGpu ? { query: { preferDiscreteGpu: '1' } } : undefined;
   petWindow.webContents.on('render-process-gone', (_e, details) => {
     console.error('[DesktopAzur] petWindow render-process-gone:', details);
     logger?.error('RENDER', 'petWindow 渲染进程崩溃 (render-process-gone)', details);
+    stopWindowDrag(false);
+    clearDockedTarget(false);
+    isPetHidden = false;
+    isPetHiddenByFullscreen = false;
+    lastMouseIgnore = true;
     if (!app.isQuitting && petWindow && !petWindow.isDestroyed()) {
+      petWindow.setIgnoreMouseEvents(true, { forward: true });
       setTimeout(() => {
         if (petWindow && !petWindow.isDestroyed()) {
-          petWindow.loadFile(path.join(__dirname, 'renderer', 'index.html'));
+          petWindow.loadFile(path.join(__dirname, 'renderer', 'index.html'), rendererLoadOpts);
         }
       }, 600);
     }
   });
-  petWindow.loadFile(path.join(__dirname, 'renderer', 'index.html'));
+  petWindow.loadFile(path.join(__dirname, 'renderer', 'index.html'), rendererLoadOpts);
 
   petWindow.on('moved', () => {
     if (!petWindow || dragTimer) return;
@@ -1163,6 +1193,81 @@ function openHubWindow(tab = 'dock') {
   });
 }
 
+function reinforcePetWindowAfterResume(reason = 'resume', scheduleDelayed = true) {
+  if (!petWindow || petWindow.isDestroyed() || isPetHidden) return;
+  const curBounds = petWindow.getBounds();
+  const safeBounds = isRectVisibleOnAnyDisplay(curBounds)
+    ? clampPetBoundsToDisplays(curBounds)
+    : computePetWindowBoundsForScale(store?.load()?.window?.scale || 1);
+  if (
+    safeBounds.x !== curBounds.x ||
+    safeBounds.y !== curBounds.y ||
+    safeBounds.width !== curBounds.width ||
+    safeBounds.height !== curBounds.height
+  ) {
+    petWindow.setBounds(safeBounds);
+  }
+  const shouldStayOnTop = store?.load()?.window?.alwaysOnTop !== false;
+  if (shouldStayOnTop) {
+    petWindow.setAlwaysOnTop(true, 'screen-saver');
+  }
+  if (!dragTimer) {
+    // 切换一次穿透状态以重挂 Windows WH_MOUSE_LL 转发钩子，防止全屏/休眠/热切换后静默失灵
+    petWindow.setIgnoreMouseEvents(false);
+    petWindow.setIgnoreMouseEvents(true, { forward: true });
+    lastMouseIgnore = true;
+    petWindow.webContents.send('window:reset-interaction');
+  }
+  if (scheduleDelayed) {
+    clearTimeout(resumeReinforceTimer);
+    resumeReinforceTimer = setTimeout(() => {
+      resumeReinforceTimer = null;
+      reinforcePetWindowAfterResume(`${reason}-delayed`, false);
+    }, 180);
+  }
+}
+
+function startCursorGuard() {
+  if (cursorGuardTimer) clearInterval(cursorGuardTimer);
+  cursorGuardTimer = setInterval(() => {
+    if (!petWindow || petWindow.isDestroyed() || isPetHidden || dragTimer) return;
+    try {
+      const cur = screen.getCursorScreenPoint();
+      const bounds = petWindow.getBounds();
+      const inWindow =
+        cur.x >= bounds.x &&
+        cur.x <= bounds.x + bounds.width &&
+        cur.y >= bounds.y &&
+        cur.y <= bounds.y + bounds.height;
+      const now = Date.now();
+      if (!inWindow) {
+        if (!lastMouseIgnore && now - lastRendererMouseIpcAt > 400) {
+          petWindow.setIgnoreMouseEvents(true, { forward: true });
+          lastMouseIgnore = true;
+        }
+        return;
+      }
+      const rx = cur.x - bounds.x;
+      const ry = cur.y - bounds.y;
+      const cr = normalizeCharRect(lastKnownCharRect, bounds);
+      const pad = 16;
+      const inChar =
+        rx >= cr.x - pad &&
+        rx <= cr.x + cr.width + pad &&
+        ry >= cr.y - pad &&
+        ry <= cr.y + cr.height + pad;
+      if (inChar && lastMouseIgnore && now - lastRendererMouseIpcAt > 250) {
+        petWindow.setIgnoreMouseEvents(false);
+        lastMouseIgnore = false;
+        if (now - lastCursorGuardLogAt > 10000) {
+          lastCursorGuardLogAt = now;
+          logger?.warn('WINDOW', '光标命中兜底触发：强制解除鼠标穿透', { rx, ry, charRect: cr });
+        }
+      }
+    } catch {}
+  }, 120);
+}
+
 /**
  * 无 DWM 销毁式隐藏/显示：通过 setOpacity + 锁定穿透 + 暂停渲染循环实现，
  * 彻底避免 Windows 下 SW_HIDE -> SW_SHOWNOACTIVATE 重建透明窗口引发的顶部系统框与屏外黑块。
@@ -1174,10 +1279,13 @@ function syncEffectivePetVisibility(reason = 'manual') {
   isPetHidden = nextHidden;
   const curBounds = petWindow.getBounds();
   if (nextHidden) {
+    clearTimeout(resumeReinforceTimer);
+    resumeReinforceTimer = null;
     stopWindowDrag(false);
     petWindow.setAlwaysOnTop(false);
     petWindow.setOpacity(0);
     petWindow.setIgnoreMouseEvents(true);
+    lastMouseIgnore = true;
     petWindow.webContents.send('window:reset-interaction');
     petWindow.webContents.send('pet:visibility-change', { visible: false, reason });
     logger?.info('WINDOW', `隐藏桌宠窗口 (${reason})`, { bounds: curBounds });
@@ -1186,11 +1294,8 @@ function syncEffectivePetVisibility(reason = 'manual') {
     const shouldStayOnTop = store?.load()?.window?.alwaysOnTop !== false;
     petWindow.setBounds(safeBounds);
     petWindow.setOpacity(1);
-    petWindow.setIgnoreMouseEvents(true, { forward: true });
-    if (shouldStayOnTop) {
-      petWindow.setAlwaysOnTop(true, 'screen-saver');
-    }
     if (!petWindow.isVisible()) petWindow.showInactive();
+    reinforcePetWindowAfterResume(reason, true);
     petWindow.webContents.send('pet:visibility-change', { visible: true, reason });
     logger?.info('WINDOW', `显示桌宠窗口 (${reason})`, { from: curBounds, to: safeBounds, shouldStayOnTop });
   }
@@ -1407,10 +1512,19 @@ function setupIpc() {
     if (!petWindow || petWindow.isDestroyed()) return;
     if (isPetHidden) {
       petWindow.setIgnoreMouseEvents(true);
+      lastMouseIgnore = true;
       return;
     }
+    lastMouseIgnore = !!ignore;
+    lastRendererMouseIpcAt = Date.now();
     if (ignore) petWindow.setIgnoreMouseEvents(true, { forward: true });
     else petWindow.setIgnoreMouseEvents(false);
+  });
+
+  ipcMain.on('window:char-rect', (_e, rect) => {
+    if (rect && typeof rect.x === 'number' && typeof rect.y === 'number' && rect.width > 10 && rect.height > 10) {
+      lastKnownCharRect = rect;
+    }
   });
 
   ipcMain.on('window:set-focusable', (_e, focusable) => {
@@ -2526,6 +2640,7 @@ if (gotSingleInstanceLock) {
       desktopSensor = new DesktopSensor({ logger });
       desktopSensor.on('sample', handleDesktopSample);
       desktopSensor.start();
+      startCursorGuard();
     }
     const onDisplayChanged = (eventName) => {
       if (!petWindow || petWindow.isDestroyed()) return;
@@ -2536,6 +2651,7 @@ if (gotSingleInstanceLock) {
       if (safe.x !== before.x || safe.y !== before.y || safe.width !== before.width || safe.height !== before.height) {
         petWindow.setBounds(safe);
       }
+      reinforcePetWindowAfterResume(eventName, true);
       logger?.info('WINDOW', `显示器配置变化 (${eventName})`, {
         before,
         after: safe,
@@ -2551,8 +2667,14 @@ if (gotSingleInstanceLock) {
     screen.on('display-removed', () => onDisplayChanged('display-removed'));
     screen.on('display-metrics-changed', () => onDisplayChanged('display-metrics-changed'));
     globalShortcut.register('CommandOrControl+Shift+H', togglePetVisibility);
-    powerMonitor.on('unlock-screen', () => petWindow?.webContents.send('pet:welcome-back'));
-    powerMonitor.on('resume', () => petWindow?.webContents.send('pet:welcome-back'));
+    powerMonitor.on('unlock-screen', () => {
+      reinforcePetWindowAfterResume('unlock-screen', true);
+      petWindow?.webContents.send('pet:welcome-back');
+    });
+    powerMonitor.on('resume', () => {
+      reinforcePetWindowAfterResume('resume', true);
+      petWindow?.webContents.send('pet:welcome-back');
+    });
   });
 }
 
@@ -2562,6 +2684,10 @@ app.on('will-quit', () => {
   globalShortcut.unregisterAll();
   stopWindowDrag(false);
   clearInterval(dropFallTimer);
+  clearInterval(cursorGuardTimer);
+  cursorGuardTimer = null;
+  clearTimeout(resumeReinforceTimer);
+  resumeReinforceTimer = null;
   desktopSensor?.stop();
   desktopSensor = null;
   clearTimeout(movedSaveTimer);

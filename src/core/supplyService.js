@@ -34,15 +34,33 @@ class SupplyService {
     const userPath = this.cacheDir ? path.join(this.cacheDir, 'supply_index.json') : '';
     const bundledPath = this.bundledDataDir ? path.join(this.bundledDataDir, 'supply_index.json') : '';
 
-    const userIdx = this.readJsonSafe(userPath);
-    if (userIdx && Array.isArray(userIdx.items) && userIdx.items.length) {
+    const rawUser = this.readJsonSafe(userPath);
+    const rawBundled = this.readJsonSafe(bundledPath);
+    const userIdx = rawUser && Array.isArray(rawUser.items) && rawUser.items.length ? rawUser : null;
+    const bundledIdx = rawBundled && Array.isArray(rawBundled.items) && rawBundled.items.length ? rawBundled : null;
+
+    if (userIdx && bundledIdx) {
+      const userSchema = Number(userIdx.schemaVersion) || 1;
+      const bundledSchema = Number(bundledIdx.schemaVersion) || 1;
+      const userTime = Date.parse(userIdx.builtAt || '') || 0;
+      const bundledTime = Date.parse(bundledIdx.builtAt || '') || 0;
+      if (bundledSchema > userSchema || (bundledSchema === userSchema && bundledTime > userTime)) {
+        this.index = bundledIdx;
+        this.indexSource = 'bundled';
+        return true;
+      }
       this.index = userIdx;
       this.indexSource = 'user-cache';
       return true;
     }
 
-    const bundledIdx = this.readJsonSafe(bundledPath);
-    if (bundledIdx && Array.isArray(bundledIdx.items) && bundledIdx.items.length) {
+    if (userIdx) {
+      this.index = userIdx;
+      this.indexSource = 'user-cache';
+      return true;
+    }
+
+    if (bundledIdx) {
       this.index = bundledIdx;
       this.indexSource = 'bundled';
       return true;

@@ -164,6 +164,13 @@ const els = {
 
 const renderer = new window.RendererManager(els.canvasMount);
 window.__debugRenderer = renderer;
+renderer.onContextRestored = () => {
+  state.loadedModeKey = '';
+  state.ignoreMouse = null;
+  if (state.appState) {
+    syncState(state.appState, false);
+  }
+};
 renderer.onTick = () => {
   const now = performance.now();
   const bubbleVisible = !!(els.bubble && !els.bubble.classList.contains('hidden'));
@@ -275,6 +282,11 @@ function getCharDragRect() {
     width: Math.round(b.width),
     height: Math.round(b.height),
   };
+}
+
+function syncCharRectToMain() {
+  const r = getCharDragRect();
+  if (r) window.desktopAzur.reportCharRect?.(r);
 }
 
 function resetInteractionState() {
@@ -1217,7 +1229,11 @@ async function syncState(nextState, isFirstLoad = false) {
       positionBubbleNearCharacter();
       positionCommissionBanner();
       positionModeToggleNearCharacter();
-      requestAnimationFrame(positionModeToggleNearCharacter);
+      syncCharRectToMain();
+      requestAnimationFrame(() => {
+        positionModeToggleNearCharacter();
+        syncCharRectToMain();
+      });
       if (state.showHitZones) renderHitZoneOverlay();
       state.ignoreMouse = null;
 
@@ -1500,8 +1516,27 @@ window.addEventListener('resize', () => {
   if (!els.bubble.classList.contains('hidden')) positionBubbleNearCharacter();
   if (!els.commissionBanner?.classList.contains('hidden')) positionCommissionBanner();
   positionModeToggleNearCharacter();
+  syncCharRectToMain();
   if (state.showHitZones) renderHitZoneOverlay();
 });
+
+// 监听跨不同 DPI 屏幕拖动导致的 devicePixelRatio 动态变化
+(function watchDevicePixelRatio() {
+  if (typeof window.matchMedia !== 'function') return;
+  let mq = null;
+  const bind = () => {
+    mq?.removeEventListener?.('change', onChange);
+    mq = window.matchMedia(`(resolution: ${window.devicePixelRatio || 1}dppx)`);
+    mq.addEventListener?.('change', onChange);
+  };
+  const onChange = () => {
+    renderer.resize(window.innerWidth, window.innerHeight);
+    positionModeToggleNearCharacter();
+    syncCharRectToMain();
+    bind();
+  };
+  bind();
+})();
 
 window.addEventListener('blur', resetInteractionState);
 window.desktopAzur.onResetInteraction?.(resetInteractionState);
@@ -1621,6 +1656,9 @@ window.addEventListener('mouseup', (e) => {
   }
   state.dragging = false;
   els.canvasMount.classList.remove('dragging');
+  if (mode === 'offset') {
+    syncCharRectToMain();
+  }
 
   if (mode === 'interact' || (mode === 'click-or-window' && !moved)) {
     const res = renderer.adapter?.onInteractUp?.(moved);

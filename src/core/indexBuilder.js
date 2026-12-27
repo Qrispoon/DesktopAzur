@@ -284,36 +284,154 @@ function buildSupplyIndexData({
     });
   }
 
+  const gidToDefaultCover = new Map();
+  const gidHasDefaultCover = new Set();
+  for (const s of staticList || []) {
+    if (!s || s.gid == null) continue;
+    const gid = String(s.gid);
+    const cover = s.painting || s.painting_n || s.icon || '';
+    if (!cover) continue;
+    const isDefault = Number(s.id) % 10 === 0;
+    if (isDefault || !gidToDefaultCover.has(gid)) {
+      gidToDefaultCover.set(gid, cover);
+      if (isDefault) gidHasDefaultCover.add(gid);
+    }
+  }
+
+  const basePaintingToShip = new Map();
+  const basePaintingHasDefault = new Set();
+  for (const info of skinIdToSkin.values()) {
+    if (!info.painting || !info.gid) continue;
+    const baseKey = info.painting.replace(/_\d+.*$/, '').toLowerCase();
+    if (!baseKey) continue;
+    const isDefault = Number(info.skinId) % 10 === 0;
+    const shipMeta = gidToShip.get(info.gid) || {
+      gid: info.gid,
+      shipName: info.shipName,
+      faction: info.faction,
+      shipType: info.shipType,
+      shipTypeCategory: info.shipTypeCategory,
+      rarity: info.rarity,
+    };
+    if (isDefault || !basePaintingToShip.has(baseKey)) {
+      if (!basePaintingHasDefault.has(baseKey) || isDefault) {
+        basePaintingToShip.set(baseKey, shipMeta);
+        if (isDefault) basePaintingHasDefault.add(baseKey);
+      }
+    }
+  }
+
+  const nameToGids = new Map();
+  for (const ship of gidToShip.values()) {
+    const n = String(ship.shipName || '').trim().toLowerCase();
+    if (!n) continue;
+    if (!nameToGids.has(n)) nameToGids.set(n, []);
+    nameToGids.get(n).push(ship);
+  }
+  const shipNameToShip = new Map();
+  for (const [n, list] of nameToGids.entries()) {
+    if (list.length === 1) shipNameToShip.set(n, list[0]);
+  }
+
   const lookupByPainting = (key = '') => {
     const raw = String(key).trim().toLowerCase();
     return paintingToSkin.get(raw) || paintingToSkin.get(raw.replace(/_hx$/i, '')) || null;
+  };
+
+  const lookupShipFallback = (folderOrKey = '', chShipHint = '') => {
+    const raw = String(folderOrKey).trim().toLowerCase();
+    if (raw) {
+      const baseWithVariant = raw.replace(/_\d+.*$/, '');
+      if (basePaintingToShip.has(baseWithVariant)) return basePaintingToShip.get(baseWithVariant);
+      const stripped = baseWithVariant.replace(/_(g|hx|h|n|asmr|bj)$/i, '');
+      if (basePaintingToShip.has(stripped)) return basePaintingToShip.get(stripped);
+      // 处理无下划线前缀或改名后仅带 _g/_hx 等后缀的情况（如 beierfasite_g -> beierfasite）
+      const rawStripped = raw.replace(/_(g|hx|h|n|asmr|bj)$/i, '');
+      if (basePaintingToShip.has(rawStripped)) return basePaintingToShip.get(rawStripped);
+    }
+    const hint = String(chShipHint || '').trim().toLowerCase();
+    if (hint && shipNameToShip.has(hint)) return shipNameToShip.get(hint);
+    return null;
   };
 
   const catalogList = Array.isArray(l2dCatalog) ? l2dCatalog : [];
   const findCatalogEntry = (chShip, chSkin, folder) => {
     const shipL = String(chShip || '').trim().toLowerCase();
     const skinL = String(chSkin || '').trim().toLowerCase();
+    const folderL = String(folder || '').trim().toLowerCase();
+    const isCvFolder = /_cv(_|$)/i.test(folderL);
+    const isAlterFolder = /_alter(_|$)/i.test(folderL);
+    const isGerFolder = /_ger(_|$)/i.test(folderL);
+
+    const wikiMatchesFolderVariant = (c) => {
+      const wikiImg = String(c?.wikiImage || '').toLowerCase();
+      if (!wikiImg) return 0;
+      const hasCv = wikiImg.includes('cv换装') || wikiImg.includes('cv.');
+      const hasAlter = wikiImg.includes('meta') || wikiImg.includes('alter');
+      if (isCvFolder) return hasCv ? 2 : -2;
+      if (hasCv && folderL) return -2;
+      if (isAlterFolder) return hasAlter ? 2 : -1;
+      if (isGerFolder) return wikiImg.includes('Ⅱ') || wikiImg.includes('ger') ? 2 : 0;
+      return 1;
+    };
+
     if (shipL && skinL) {
-      const exact = catalogList.find(
+      const exacts = catalogList.filter(
         (c) =>
           String(c.character || '').trim().toLowerCase() === shipL &&
           String(c.name || '').trim().toLowerCase() === skinL
       );
-      if (exact) return exact;
+      if (exacts.length === 1) return exacts[0];
+      if (exacts.length > 1) {
+        exacts.sort((a, b) => wikiMatchesFolderVariant(b) - wikiMatchesFolderVariant(a));
+        return exacts[0];
+      }
     }
+
     const cands = catalogList.filter((c) => shipL && String(c.character || '').trim().toLowerCase() === shipL);
-    if (cands.length === 1) return cands[0];
-    if (cands.length > 1 && folder) {
-      const m = String(folder).match(/_(\d+)/);
+    if (cands.length === 0) return null;
+
+    // 过滤明显形态不符的候选（如 tiancheng_cv_3 不应撞上战巡天城的 wikiImage）
+    const compatible = cands.filter((c) => wikiMatchesFolderVariant(c) >= 0);
+    const pool = compatible.length > 0 ? compatible : (isCvFolder ? [] : cands);
+    if (pool.length === 0) return null;
+
+    if (pool.length === 1) {
+      // 如果指定了明确中文皮肤名且与唯一候选不同，避免强行误撞
+      if (skinL && String(pool[0].name || '').trim().toLowerCase() !== skinL) return null;
+      return pool[0];
+    }
+
+    if (folderL) {
+      const m = folderL.match(/_(\d+)(?:_|$)/);
       if (m) {
         const num = Number(m[1]);
-        const hit = cands.find(
-          (c) => String(c.variant || '').includes(String(num)) || String(c.variant || '').includes(String(num - 1))
-        );
+        const skinNo = num - 1;
+        const hit = pool.find((c) => {
+          const v = String(c.variant || '').trim();
+          if (skinNo === 1 && v === '换装') return true;
+          return v === `换装${skinNo}` || v === `换装${num}`;
+        });
         if (hit) return hit;
       }
     }
     return null;
+  };
+
+  const findCatalogCharCover = (chShip, folder) => {
+    const shipL = String(chShip || '').trim().toLowerCase();
+    if (!shipL) return '';
+    const folderL = String(folder || '').trim().toLowerCase();
+    const isCvFolder = /_cv(_|$)/i.test(folderL);
+    const cands = catalogList.filter((c) => String(c.character || '').trim().toLowerCase() === shipL && c.artworkSource);
+    if (!cands.length) return '';
+    const filtered = cands.filter((c) => {
+      const wikiImg = String(c.wikiImage || '').toLowerCase();
+      const hasCv = wikiImg.includes('cv换装') || wikiImg.includes('cv.');
+      return isCvFolder ? hasCv : !hasCv;
+    });
+    const pick = filtered[0] || cands[0];
+    return pick?.artworkSource || '';
   };
 
   const shipChMap = new Map();
@@ -337,30 +455,43 @@ function buildSupplyIndexData({
     if (/_hx$/i.test(folder) && combined.has(folder.replace(/_hx$/i, ''))) continue;
     const cnSkin = lookupByPainting(folder);
     const baseKey = folder.replace(/_\d+.*$/, '').toLowerCase();
-    const chShip = cnSkin?.shipName || shipChMap.get(baseKey) || baseKey;
+    const shipFallback = cnSkin ? null : lookupShipFallback(folder, shipChMap.get(baseKey) || '');
+    const gid = cnSkin?.gid || shipFallback?.gid || '';
+    const chShip = cnSkin?.shipName || shipFallback?.shipName || shipChMap.get(baseKey) || baseKey;
     const chSkin = cnSkin?.skinName || '';
     const cat = findCatalogEntry(chShip, chSkin, folder);
     const enSkin = cnSkin?.skinId ? staticById.get(cnSkin.skinId) : null;
     const catTag = cat?.type && cat.type !== 'L2D' ? ` · ${cat.type}` : '';
-    const coverUrl = enSkin?.icon || enSkin?.painting || cat?.artworkSource || '';
+    const coverUrl =
+      cat?.artworkSource ||
+      enSkin?.painting ||
+      enSkin?.painting_n ||
+      enSkin?.icon ||
+      (gid ? gidToDefaultCover.get(gid) : '') ||
+      findCatalogCharCover(chShip, folder) ||
+      '';
+    const fallbackPreviewUrlRaw =
+      enSkin?.icon || (gid ? gidToDefaultCover.get(gid) : '') || '';
+    const fallbackPreviewUrl =
+      fallbackPreviewUrlRaw && fallbackPreviewUrlRaw !== coverUrl ? fallbackPreviewUrlRaw : '';
     const skinId = cnSkin?.skinId ? `l2d_${cnSkin.skinId}` : `l2d_${folder}`;
     if (seenL2d.has(skinId)) continue;
     seenL2d.add(skinId);
 
-    items.push({
+    const item = {
       supplyId: `live2d:${source}:${folder}`,
       type: 'live2d',
-      gid: cnSkin?.gid || '',
-      shipId: cnSkin?.gid ? `ship_${cnSkin.gid}` : baseKey,
+      gid,
+      shipId: gid ? `ship_${gid}` : baseKey,
       shipName: chShip,
       enName: enSkin?.name || baseKey,
       skinId,
       skinName: `${chSkin || cat?.name || folder}${catTag}`,
       voiceSkinId: cnSkin?.skinId || '',
-      faction: cnSkin?.faction || '其他',
-      shipType: cnSkin?.shipType || '其他',
-      shipTypeCategory: cnSkin?.shipTypeCategory || '其他',
-      rarity: cnSkin?.rarity || 'SSR',
+      faction: cnSkin?.faction || shipFallback?.faction || '其他',
+      shipType: cnSkin?.shipType || shipFallback?.shipType || '其他',
+      shipTypeCategory: cnSkin?.shipTypeCategory || shipFallback?.shipTypeCategory || '其他',
+      rarity: cnSkin?.rarity || shipFallback?.rarity || 'SSR',
       previewUrl: coverUrl,
       search: `${folder} ${baseKey} ${chShip} ${chSkin} ${cat?.name || ''} ${cat?.type || ''} ${enSkin?.name || ''}`.toLowerCase(),
       payload: {
@@ -372,7 +503,9 @@ function buildSupplyIndexData({
           chibiUrl: enSkin?.chibi || '',
         },
       },
-    });
+    };
+    if (fallbackPreviewUrl) item.fallbackPreviewUrl = fallbackPreviewUrl;
+    items.push(item);
     live2dCount++;
   }
 
@@ -383,25 +516,39 @@ function buildSupplyIndexData({
       const firstSpine = (skinVal.spines || [])[0];
       if (!firstSpine) continue;
       const cnSkin = lookupByPainting(skinKey);
-      const chShip = cnSkin?.shipName || chShipFallback;
+      const shipFallback = cnSkin ? null : lookupShipFallback(skinKey, chShipFallback) || lookupShipFallback(shipKey, chShipFallback);
+      const gid = cnSkin?.gid || shipFallback?.gid || '';
+      const chShip = cnSkin?.shipName || shipFallback?.shipName || chShipFallback;
       const chSkin = cnSkin?.skinName || skinVal.chName || skinKey;
+      const cat = findCatalogEntry(chShip, chSkin, skinKey);
       const enSkin = cnSkin?.skinId ? staticById.get(cnSkin.skinId) : null;
-      const coverUrl = enSkin?.icon || enSkin?.painting || '';
+      const coverUrl =
+        cat?.artworkSource ||
+        enSkin?.painting ||
+        enSkin?.painting_n ||
+        enSkin?.icon ||
+        (gid ? gidToDefaultCover.get(gid) : '') ||
+        findCatalogCharCover(chShip, skinKey) ||
+        '';
+      const fallbackPreviewUrlRaw =
+        enSkin?.icon || (gid ? gidToDefaultCover.get(gid) : '') || '';
+      const fallbackPreviewUrl =
+        fallbackPreviewUrlRaw && fallbackPreviewUrlRaw !== coverUrl ? fallbackPreviewUrlRaw : '';
 
-      items.push({
+      const item = {
         supplyId: `spine:${shipKey}:${skinKey}`,
         type: 'spine',
-        gid: cnSkin?.gid || '',
-        shipId: cnSkin?.gid ? `ship_${cnSkin.gid}` : shipKey,
+        gid,
+        shipId: gid ? `ship_${gid}` : shipKey,
         shipName: chShip,
         enName: enSkin?.name || shipKey,
         skinId: cnSkin?.skinId ? `spine_${cnSkin.skinId}` : `spine_${skinKey}`,
         skinName: chSkin,
         voiceSkinId: cnSkin?.skinId || '',
-        faction: cnSkin?.faction || '其他',
-        shipType: cnSkin?.shipType || '其他',
-        shipTypeCategory: cnSkin?.shipTypeCategory || '其他',
-        rarity: cnSkin?.rarity || 'SSR',
+        faction: cnSkin?.faction || shipFallback?.faction || '其他',
+        shipType: cnSkin?.shipType || shipFallback?.shipType || '其他',
+        shipTypeCategory: cnSkin?.shipTypeCategory || shipFallback?.shipTypeCategory || '其他',
+        rarity: cnSkin?.rarity || shipFallback?.rarity || 'SSR',
         previewUrl: coverUrl,
         search: `${shipKey} ${chShip} ${skinKey} ${chSkin} ${skinVal.chName || ''} ${enSkin?.name || ''}`.toLowerCase(),
         payload: {
@@ -416,7 +563,9 @@ function buildSupplyIndexData({
             chibiUrl: enSkin?.chibi || '',
           },
         },
-      });
+      };
+      if (fallbackPreviewUrl) item.fallbackPreviewUrl = fallbackPreviewUrl;
+      items.push(item);
       spineCount++;
     }
   }
@@ -432,8 +581,10 @@ function buildSupplyIndexData({
     const chShip = cnSkin?.shipName || cnShip?.shipName || s.name || `舰娘 #${gid}`;
     const chSkin = cnSkin?.skinName || (s.type && s.type !== 'Default' ? s.type : '默认');
     const fullUrl = s.painting || s.painting_n;
+    const previewUrl = fullUrl || s.icon || '';
+    const fallbackPreviewUrl = s.icon && s.icon !== previewUrl ? s.icon : '';
 
-    items.push({
+    const item = {
       supplyId: `static:${sid}`,
       type: 'static',
       gid,
@@ -447,7 +598,7 @@ function buildSupplyIndexData({
       shipType: cnSkin?.shipType || cnShip?.shipType || '其他',
       shipTypeCategory: cnSkin?.shipTypeCategory || cnShip?.shipTypeCategory || '其他',
       rarity: cnSkin?.rarity || cnShip?.rarity || 'SR',
-      previewUrl: s.icon || fullUrl,
+      previewUrl,
       search: `${chShip} ${chSkin} ${s.name || ''} ${s.type || ''} ${sid} ${gid} ${cnSkin?.painting || ''}`.toLowerCase(),
       payload: {
         id: sid,
@@ -455,7 +606,9 @@ function buildSupplyIndexData({
         fallbackUrl: s.painting_n || s.painting,
         chibiUrl: s.chibi || '',
       },
-    });
+    };
+    if (fallbackPreviewUrl) item.fallbackPreviewUrl = fallbackPreviewUrl;
+    items.push(item);
     staticCount++;
   }
 
@@ -479,6 +632,7 @@ function buildSupplyIndexData({
   }
 
   return {
+    schemaVersion: 2,
     builtAt: new Date().toISOString(),
     stats: { live2d: live2dCount, spine: spineCount, static: staticCount, total: items.length },
     items,
