@@ -1391,3 +1391,458 @@ select option {
 .hub-oath-close:hover {
   color: #fff;
 }
+
+/* 导航红点角标 */
+.nav-badge {
+  position: absolute;
+  right: 10px;
+  top: 50%;
+  transform: translateY(-50%);
+  min-width: 18px;
+  height: 18px;
+  padding: 0 5px;
+  border-radius: 999px;
+  background: #ef4444;
+  color: #fff;
+  font-size: 10.5px;
+  font-weight: 800;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-variant-numeric: tabular-nums;
+}
+
+/* 船坞详情抽屉：亲密度与心情条 */
+.drawer-stats-card {
+  margin: 2px 0 6px;
+  padding: 9px 10px;
+  border-radius: 8px;
+  background: rgba(14, 24, 44, 0.72);
+  border: 1px solid rgba(112, 182, 255, 0.2);
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+
+.dstat-row {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.dstat-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 11.5px;
+  color: #cbd5e1;
+}
+
+.dstat-val {
+  font-family: "Bahnschrift", "DIN Alternate", "Segoe UI", sans-serif;
+  font-variant-numeric: tabular-nums;
+  font-weight: 700;
+  color: #f8fafc;
+}
+
+.dstat-tier {
+  font-size: 10.5px;
+  padding: 0 6px;
+  border-radius: 4px;
+  font-weight: 700;
+  margin-left: 4px;
+}
+
+.dstat-tier.aff { background: rgba(244, 114, 182, 0.2); color: #fbcfe8; }
+.dstat-tier.mood { background: rgba(251, 191, 36, 0.2); color: #fde68a; }
+
+.dstat-track {
+  height: 6px;
+  border-radius: 3px;
+  background: rgba(255, 255, 255, 0.1);
+  overflow: hidden;
+}
+
+.dstat-fill {
+  height: 100%;
+  transition: width 0.25s ease;
+}
+
+.dstat-fill.aff { background: linear-gradient(90deg, #fb7185, #f472b6); }
+.dstat-fill.mood { background: linear-gradient(90deg, #fbbf24, #4ade80); }
+
+/* 商店双子标签与物资余额 */
+.shop-subtabs {
+  display: inline-flex;
+  gap: 6px;
+  margin-left: 6px;
+}
+
+.shop-coin-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 12px 4px 8px;
+  border-radius: 999px;
+  background: rgba(15, 23, 42, 0.85);
+  border: 1px solid rgba(250, 204, 21, 0.48);
+  font-family: "Bahnschrift", "DIN Alternate", "Segoe UI", sans-serif;
+  font-size: 14px;
+  font-weight: 800;
+  font-variant-numeric: tabular-nums;
+  color: #fde047;
+}
+
+.shop-coin-pill img {
+  width: 20px;
+  height: 20px;
+  object-fit: contain;
+}
+
+.shop-pane {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  flex: 1;
+  min-height: 0;
+  overflow: hidden;
+}
+
+/* 补给商店：原版风后宅存粮槽 */
+.dorm-supply-card {
+  padding: 14px 18px;
+  border-radius: 10px;
+  background: linear-gradient(180deg, rgba(20, 34, 60, 0.92), rgba(13, 24, 44, 0.96));
+  border: 1px solid rgba(250, 204, 21, 0.35);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.08);
+}
+
+.dorm-supply-top {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  margin-bottom: 8px;
+}
+
+.dorm-supply-title-group,
+.dorm-timer-group {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+}
+
+.dorm-label,
+.dorm-timer-label {
+  font-size: 13px;
+  font-weight: 700;
+  color: #cbd5e1;
+}
+
+.dorm-num {
+  font-family: "Bahnschrift", "DIN Alternate", "Segoe UI", sans-serif;
+  font-size: 20px;
+  font-weight: 900;
+  font-variant-numeric: tabular-nums;
+  color: #f8fafc;
+  letter-spacing: 0.4px;
+}
+
+.dorm-timer-val {
+  font-family: "Bahnschrift", "DIN Alternate", "Segoe UI", sans-serif;
+  font-size: 19px;
+  font-weight: 900;
+  font-variant-numeric: tabular-nums;
+  color: #fde047;
+}
+
+.dorm-track {
+  height: 12px;
+  border-radius: 6px;
+  background: rgba(9, 14, 26, 0.85);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  overflow: hidden;
+  margin-bottom: 8px;
+}
+
+.dorm-fill {
+  height: 100%;
+  width: 0%;
+  background: linear-gradient(90deg, #22c55e 0%, #84cc16 55%, #facc15 100%);
+  transition: width 0.3s ease;
+}
+
+.dorm-meta-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+  font-size: 12px;
+  color: #94a3b8;
+}
+
+.dorm-buffs-wrap {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.dorm-buff-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: rgba(34, 197, 94, 0.18);
+  border: 1px solid rgba(74, 222, 128, 0.4);
+  color: #bbf7d0;
+  font-size: 11px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+
+.dorm-buff-chip img {
+  width: 16px;
+  height: 16px;
+  object-fit: contain;
+}
+
+/* 6 种原版食物卡片网格 */
+.dorm-food-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 12px;
+  overflow-y: auto;
+  padding-bottom: 8px;
+}
+
+@media (max-width: 820px) {
+  .dorm-food-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+.dorm-food-card {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 14px;
+  border-radius: 10px;
+  background: rgba(15, 27, 49, 0.88);
+  border: 1px solid rgba(112, 182, 255, 0.22);
+}
+
+.df-top {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.df-icon-box {
+  position: relative;
+  width: 72px;
+  height: 72px;
+  border-radius: 8px;
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border: 2px solid #94a3b8;
+  box-shadow: inset 0 0 12px rgba(0, 0, 0, 0.25);
+}
+
+.df-icon-box.rar-N { background: linear-gradient(180deg, #64748b, #334155); border-color: #cbd5e1; }
+.df-icon-box.rar-R { background: linear-gradient(180deg, #3b82f6, #1d4ed8); border-color: #93c5fd; }
+.df-icon-box.rar-SR { background: linear-gradient(180deg, #9333ea, #581c87); border-color: #d8b4fe; }
+.df-icon-box.rar-SSR { background: linear-gradient(180deg, #f59e0b, #92400e); border-color: #fde68a; }
+
+.df-icon-box img {
+  width: 58px;
+  height: 58px;
+  object-fit: contain;
+}
+
+.df-qty-badge {
+  position: absolute;
+  left: 4px;
+  bottom: 3px;
+  padding: 0 6px;
+  border-radius: 4px;
+  background: rgba(0, 0, 0, 0.78);
+  color: #fff;
+  font-family: "Bahnschrift", "DIN Alternate", "Segoe UI", sans-serif;
+  font-size: 12.5px;
+  font-weight: 900;
+  font-variant-numeric: tabular-nums;
+  line-height: 1.35;
+  text-shadow: 0 1px 2px #000;
+}
+
+.df-info {
+  flex: 1;
+  min-width: 0;
+}
+
+.df-name {
+  font-size: 15px;
+  font-weight: 800;
+  color: #f8fafc;
+  margin-bottom: 4px;
+}
+
+.df-supply {
+  font-family: "Bahnschrift", "DIN Alternate", "Segoe UI", sans-serif;
+  font-size: 12.5px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  color: #fde047;
+  margin-bottom: 3px;
+}
+
+.df-desc {
+  font-size: 11.5px;
+  color: #94a3b8;
+  line-height: 1.35;
+}
+
+.df-actions {
+  display: flex;
+  gap: 8px;
+}
+
+.df-actions .btn-primary,
+.df-actions .btn-secondary {
+  flex: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  font-variant-numeric: tabular-nums;
+}
+
+.df-actions img {
+  width: 15px;
+  height: 15px;
+  object-fit: contain;
+}
+
+/* 任务页 */
+.tasks-scroll {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  overflow-y: auto;
+  padding-bottom: 12px;
+}
+
+.tasks-section-title {
+  margin: 0 0 8px;
+  font-size: 14.5px;
+  font-weight: 800;
+  color: #ffe09e;
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+}
+
+.tasks-reset-hint {
+  font-size: 11.5px;
+  font-weight: 500;
+  color: #7ea0cb;
+}
+
+.tasks-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.task-card {
+  display: grid;
+  grid-template-columns: 1fr auto auto;
+  align-items: center;
+  gap: 14px;
+  padding: 12px 15px;
+  border-radius: 9px;
+  background: rgba(15, 27, 49, 0.85);
+  border: 1px solid rgba(112, 182, 255, 0.2);
+}
+
+.task-card.claimable {
+  border-color: rgba(250, 204, 21, 0.65);
+  background: linear-gradient(90deg, rgba(245, 185, 92, 0.14), rgba(15, 27, 49, 0.92));
+}
+
+.task-card.claimed {
+  opacity: 0.56;
+}
+
+.task-main {
+  min-width: 0;
+}
+
+.task-title {
+  font-size: 14px;
+  font-weight: 800;
+  color: #f8fafc;
+}
+
+.task-desc {
+  font-size: 12px;
+  color: #94a3b8;
+  margin: 2px 0 6px;
+}
+
+.task-prog-wrap {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.task-prog-track {
+  flex: 1;
+  max-width: 240px;
+  height: 6px;
+  border-radius: 3px;
+  background: rgba(255, 255, 255, 0.1);
+  overflow: hidden;
+}
+
+.task-prog-fill {
+  height: 100%;
+  background: linear-gradient(90deg, #38bdf8, #facc15);
+}
+
+.task-prog-text {
+  font-family: "Bahnschrift", "DIN Alternate", "Segoe UI", sans-serif;
+  font-size: 11.5px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  color: #cbd5e1;
+}
+
+.task-rewards {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.task-reward-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px 8px;
+  border-radius: 6px;
+  background: rgba(255, 255, 255, 0.06);
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  font-size: 11.5px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  color: #f8fafc;
+}
+
+.task-reward-pill img {
+  width: 18px;
+  height: 18px;
+  object-fit: contain;
+}

@@ -34,12 +34,19 @@ function createDockStore(userDataDir, bundledSamplesDir) {
       muteVoice: false,
       voiceVolume: 0.8,
       showHitZones: false,
-      oathRing: false,
       displayMode: 'chibi', // 'chibi' | 'full'
       openAtLogin: false,
-      dndMode: false,
+      autoHideFullscreen: true,
+      activityAware: true,
+      mailNotify: true,
+      targetFPS: 0,
+      bubbleTheme: 'light', // 'light' | 'dark'
     },
     l2dStates: {},
+    voicePoolConfig: {
+      bySkin: {},
+    },
+    game: null,
     ai: {
       baseUrl: 'https://api.deepseek.com/v1',
       apiKey: '',
@@ -58,14 +65,53 @@ function createDockStore(userDataDir, bundledSamplesDir) {
   let cachedData = null;
 
   function normalizeLoaded(parsed) {
+    const winMerged = { ...defaultData.window, ...(parsed.window || {}) };
+    delete winMerged.dndMode;
+    delete winMerged.oathRing;
+    if (winMerged.bubbleTheme !== 'dark' && winMerged.bubbleTheme !== 'light') {
+      winMerged.bubbleTheme = 'light';
+    }
+    const allowedFps = [0, 30, 60, 90, 120];
+    winMerged.targetFPS = allowedFps.includes(Number(winMerged.targetFPS))
+      ? Number(winMerged.targetFPS)
+      : 0;
+    const rawBySkin = parsed.voicePoolConfig?.bySkin;
+    const ships = Array.isArray(parsed.ships)
+      ? parsed.ships.map((s) => {
+          const isOath = !!s.oath;
+          const maxAff = isOath ? 200 : 100;
+          let affection =
+            typeof s.affection === 'number' && Number.isFinite(s.affection)
+              ? Math.max(0, Math.min(maxAff, s.affection))
+              : isOath
+                ? 100
+                : 50;
+          if (isOath && affection < 100) affection = 100;
+          const mood =
+            typeof s.mood === 'number' && Number.isFinite(s.mood)
+              ? Math.max(0, Math.min(150, s.mood))
+              : 100;
+          return {
+            ...s,
+            affection,
+            mood,
+            introduced: s.introduced === false ? false : true,
+          };
+        })
+      : [];
     return {
       ...defaultData,
       ...parsed,
+      ships,
       rotation: { ...defaultData.rotation, ...(parsed.rotation || {}) },
       reminders: { ...defaultData.reminders, ...(parsed.reminders || {}) },
-      window: { ...defaultData.window, ...(parsed.window || {}) },
+      window: winMerged,
       secretaryPool: Array.isArray(parsed.secretaryPool) ? parsed.secretaryPool : [],
       l2dStates: { ...(parsed.l2dStates || {}) },
+      voicePoolConfig: {
+        bySkin: rawBySkin && typeof rawBySkin === 'object' ? { ...rawBySkin } : {},
+      },
+      game: parsed.game && typeof parsed.game === 'object' ? parsed.game : null,
       ai: { ...defaultData.ai, ...(parsed.ai || {}) },
     };
   }

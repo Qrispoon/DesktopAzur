@@ -15,6 +15,10 @@ let supplyPage = 1;
 let supplyTotal = 0;
 let supplyLoading = false;
 const SUPPLY_PAGE_SIZE = 60;
+let activeShopTab = 'dorm'; // 'dorm' | 'skins'
+let dormCountdownTimer = null;
+let dormBaseSec = 0;
+let dormBaseAt = 0;
 let toastTimer = null;
 let settingsDirty = false;
 
@@ -66,6 +70,27 @@ function showToast(msg, ms = 3200) {
   toastTimer = setTimeout(() => el.classList.add('hidden'), ms);
 }
 
+function switchShopSubTab(sub) {
+  activeShopTab = sub === 'skins' ? 'skins' : 'dorm';
+  document.querySelectorAll('#shop-subtabs .filter-chip').forEach((b) => {
+    b.classList.toggle('active', b.dataset.shopTab === activeShopTab);
+  });
+  document.getElementById('shop-pane-dorm')?.classList.toggle('hidden', activeShopTab !== 'dorm');
+  document.getElementById('shop-pane-skins')?.classList.toggle('hidden', activeShopTab !== 'skins');
+  document.getElementById('skin-shop-header-actions')?.classList.toggle('hidden', activeShopTab !== 'skins');
+  document.getElementById('supply-count')?.classList.toggle('hidden', activeShopTab !== 'skins');
+  if (activeShopTab === 'skins' && !supplyLoadedOnce) {
+    supplyLoadedOnce = true;
+    doSupplySearch();
+  }
+}
+
+document.getElementById('shop-subtabs')?.addEventListener('click', (e) => {
+  const btn = e.target.closest('.filter-chip[data-shop-tab]');
+  if (!btn) return;
+  switchShopSubTab(btn.dataset.shopTab);
+});
+
 function switchTab(tab) {
   document.querySelectorAll('.nav-btn').forEach((b) => {
     b.classList.toggle('active', b.dataset.tab === tab);
@@ -73,9 +98,11 @@ function switchTab(tab) {
   document.querySelectorAll('.tab-view').forEach((v) => {
     v.classList.toggle('active', v.id === `tab-${tab}`);
   });
-  if (tab === 'supply' && !supplyLoadedOnce) {
-    supplyLoadedOnce = true;
-    doSupplySearch();
+  if (tab === 'supply') {
+    switchShopSubTab(activeShopTab);
+    renderDormShop();
+  } else if (tab === 'tasks') {
+    renderTasks();
   }
 }
 
@@ -500,21 +527,52 @@ function renderDockDrawer() {
   const currentShip = allShips.find((s) => s.id === selectedShipId);
   if (!currentShip) return;
 
+  const isOath = !!currentShip.oath;
+  const affVal = Math.floor(Number(currentShip.affection ?? (isOath ? 100 : 50)));
+  const affMax = isOath ? 200 : 100;
+  const affTierLabel = currentShip.affectionTier?.label || (isOath ? '誓约' : '友好');
+  const affPct = Math.max(0, Math.min(100, (affVal / affMax) * 100));
+  const moodVal = Math.floor(Number(currentShip.mood ?? 100));
+  const moodTierLabel = currentShip.moodTier?.label || '愉快惬意';
+  const moodPct = Math.max(0, Math.min(100, (moodVal / 150) * 100));
+  // 仅当亲密度满 100（或已誓约）才显示誓约按钮
+  const canShowOathBtn = isOath || affVal >= 100;
+
   drawer.innerHTML = `
     <div class="drawer-header">
       <div>
-        <div class="drawer-ship-title ${currentShip.oath ? 'oath-name' : ''}">${escapeHtml(currentShip.name)}</div>
+        <div class="drawer-ship-title ${isOath ? 'oath-name' : ''}">${escapeHtml(currentShip.name)}</div>
         <div class="drawer-ship-sub">${escapeHtml(currentShip.faction || '未知')} · ${escapeHtml(currentShip.shipType || '其他')} · ${escapeHtml(currentShip.rarity || 'SR')}</div>
       </div>
-      <button type="button" class="btn-oath ${currentShip.oath ? 'active' : ''}" id="btn-toggle-oath">
-        ${currentShip.oath ? '💍 已誓约' : '💍 誓约'}
-      </button>
+      ${canShowOathBtn ? `<button type="button" class="btn-oath ${isOath ? 'active' : ''}" id="btn-toggle-oath">
+        ${isOath ? '💍 已誓约' : '💍 誓约'}
+      </button>` : ''}
+    </div>
+    <div class="drawer-stats-card">
+      <div class="dstat-row">
+        <div class="dstat-head">
+          <span>亲密度 <span class="dstat-tier aff">${escapeHtml(affTierLabel)}</span></span>
+          <span class="dstat-val">${affVal} / ${affMax}</span>
+        </div>
+        <div class="dstat-track"><div class="dstat-fill aff" style="width:${affPct.toFixed(1)}%"></div></div>
+      </div>
+      <div class="dstat-row">
+        <div class="dstat-head">
+          <span>心情值 <span class="dstat-tier mood">${escapeHtml(moodTierLabel)}</span></span>
+          <span class="dstat-val">${moodVal} / 150</span>
+        </div>
+        <div class="dstat-track"><div class="dstat-fill mood" style="width:${moodPct.toFixed(1)}%"></div></div>
+      </div>
     </div>
   `;
   const oathBtn = drawer.querySelector('#btn-toggle-oath');
   if (oathBtn) {
     oathBtn.onclick = async () => {
       const res = await window.desktopAzur.toggleShipOath({ shipId: currentShip.id });
+      if (res && res.ok === false) {
+        showToast(res.error || '当前暂不可誓约');
+        return;
+      }
       const nextOath = typeof res === 'object' ? !!res.oath : !!res;
       showToast(nextOath ? `💍 已与「${currentShip.name}」缔结誓约！` : `已解除「${currentShip.name}」的誓约标记`);
       if (nextOath && res && !res.playedOnPet && res.voice) {
@@ -786,16 +844,183 @@ function renderSettings(force = false) {
   document.getElementById('win-volume-val').textContent = `${volPct}%`;
   document.getElementById('win-mute').checked = !!appState?.window?.muteVoice;
   document.getElementById('win-hitzones').checked = !!appState?.window?.showHitZones;
-  document.getElementById('win-oathring').checked = !!appState?.window?.oathRing;
   document.getElementById('win-ontop').checked = appState?.window?.alwaysOnTop !== false;
   document.getElementById('win-locked').checked = !!appState?.window?.isLocked;
   const openAtLoginEl = document.getElementById('win-open-at-login');
   if (openAtLoginEl) openAtLoginEl.checked = !!appState?.window?.openAtLogin;
+  const autoHideFsEl = document.getElementById('win-autohide-fs');
+  if (autoHideFsEl) autoHideFsEl.checked = !!appState?.window?.autoHideFullscreen;
+  const actAwareEl = document.getElementById('win-activity-aware');
+  if (actAwareEl) actAwareEl.checked = appState?.window?.activityAware !== false;
+  const mailNotifyEl = document.getElementById('win-mail-notify');
+  if (mailNotifyEl) mailNotifyEl.checked = appState?.window?.mailNotify !== false;
+  const targetFpsEl = document.getElementById('win-target-fps');
+  if (targetFpsEl) targetFpsEl.value = String(appState?.window?.targetFPS ?? 0);
+  const bubbleThemeEl = document.getElementById('win-bubble-theme');
+  if (bubbleThemeEl) bubbleThemeEl.value = appState?.window?.bubbleTheme === 'dark' ? 'dark' : 'light';
+}
+
+function formatHms(sec) {
+  const s = Math.max(0, Math.floor(sec));
+  const h = Math.floor(s / 3600);
+  const m = Math.floor((s % 3600) / 60);
+  const r = s % 60;
+  return `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}:${String(r).padStart(2, '0')}`;
+}
+
+function getLiveDormSec() {
+  if (!dormBaseSec) return 0;
+  return Math.max(0, dormBaseSec - Math.floor((Date.now() - dormBaseAt) / 1000));
+}
+
+function ensureDormCountdownTimer() {
+  if (dormCountdownTimer) return;
+  dormCountdownTimer = setInterval(() => {
+    const el = document.getElementById('dorm-supply-timer');
+    if (el) el.textContent = formatHms(getLiveDormSec());
+  }, 1000);
+}
+
+function renderDormShop() {
+  const game = appState?.game;
+  if (!game) return;
+  const coinsEl = document.getElementById('shop-coins-val');
+  if (coinsEl) coinsEl.textContent = Number(game.coins || 0).toLocaleString();
+
+  const supply = Math.round(game.dorm?.supply || 0);
+  const max = game.dorm?.max || 40000;
+  dormBaseSec = Number(game.dorm?.remainingSec) || 0;
+  dormBaseAt = Date.now();
+  ensureDormCountdownTimer();
+
+  const numEl = document.getElementById('dorm-supply-num');
+  if (numEl) numEl.textContent = `${supply.toLocaleString()} / ${max.toLocaleString()}`;
+  const timerEl = document.getElementById('dorm-supply-timer');
+  if (timerEl) timerEl.textContent = formatHms(dormBaseSec);
+  const fillEl = document.getElementById('dorm-supply-fill');
+  if (fillEl) fillEl.style.width = `${Math.max(0, Math.min(100, (supply / max) * 100)).toFixed(1)}%`;
+
+  const buffsWrap = document.getElementById('dorm-buffs-wrap');
+  if (buffsWrap) {
+    const buffs = game.dorm?.activeBuffs || [];
+    buffsWrap.innerHTML = buffs.length
+      ? buffs
+          .map(
+            (b) =>
+              `<span class="dorm-buff-chip"><img src="../assets/food/${escapeHtml(b.icon)}" alt="${escapeHtml(b.name)}" />亲密 +${b.buffPct}% · ${formatHms(b.remainingMs / 1000)}</span>`
+          )
+          .join('')
+      : '<span style="font-size:11.5px;color:#64748b;">当前无食物加成</span>';
+  }
+
+  const grid = document.getElementById('dorm-food-grid');
+  if (!grid) return;
+  const inv = game.foodInventory || {};
+  grid.innerHTML = '';
+  for (const food of game.catalog || []) {
+    const qty = Math.max(0, Math.floor(Number(inv[food.id]) || 0));
+    const card = document.createElement('div');
+    card.className = 'dorm-food-card';
+    card.innerHTML = `
+      <div class="df-top">
+        <div class="df-icon-box rar-${escapeHtml(food.rarity)}">
+          <img src="../assets/food/${escapeHtml(food.icon)}" alt="${escapeHtml(food.name)}" />
+          <span class="df-qty-badge">${qty}</span>
+        </div>
+        <div class="df-info">
+          <div class="df-name">${escapeHtml(food.name)}</div>
+          <div class="df-supply">+${food.supply.toLocaleString()} · ${escapeHtml(food.durationText)}</div>
+          <div class="df-desc">${escapeHtml(food.desc)}</div>
+        </div>
+      </div>
+      <div class="df-actions">
+        <button type="button" class="btn-primary btn-buy-food"><img src="../assets/food/coin.png" alt="" />${food.price}</button>
+        <button type="button" class="btn-secondary btn-feed-food" ${qty <= 0 ? 'disabled' : ''}>添粮</button>
+      </div>
+    `;
+    card.querySelector('.btn-buy-food').onclick = async () => {
+      const res = await window.desktopAzur.gameBuyFood?.({ foodId: food.id, qty: 1 });
+      if (res?.ok) showToast(`已购买 ${food.name} ×1`);
+      else showToast(res?.error || '购买失败');
+    };
+    card.querySelector('.btn-feed-food').onclick = async () => {
+      const activeShipId = appState?.active?.ship?.id || '';
+      const res = await window.desktopAzur.gameFeedFood?.({ shipId: activeShipId, foodId: food.id });
+      if (res?.ok) showToast(`已添粮 ${food.name}（+${food.supply.toLocaleString()}）`);
+      else showToast(res?.error || '添粮失败');
+    };
+    grid.appendChild(card);
+  }
+}
+
+function renderTaskList(containerEl, list) {
+  if (!containerEl) return;
+  containerEl.innerHTML = '';
+  for (const t of list || []) {
+    const pct = t.target > 0 ? Math.max(0, Math.min(100, (t.progress / t.target) * 100)) : 0;
+    const card = document.createElement('div');
+    card.className = `task-card ${t.claimable ? 'claimable' : ''} ${t.claimed ? 'claimed' : ''}`;
+    const rewardPills = [];
+    if (t.rewards?.coins > 0) {
+      rewardPills.push(`<span class="task-reward-pill"><img src="../assets/food/coin.png" alt="物资" />${t.rewards.coins}</span>`);
+    }
+    for (const f of t.rewards?.foods || []) {
+      rewardPills.push(`<span class="task-reward-pill"><img src="../assets/food/${escapeHtml(f.icon)}" alt="${escapeHtml(f.name)}" />×${f.qty}</span>`);
+    }
+    card.innerHTML = `
+      <div class="task-main">
+        <div class="task-title">${escapeHtml(t.title)}</div>
+        <div class="task-desc">${escapeHtml(t.desc)}</div>
+        <div class="task-prog-wrap">
+          <div class="task-prog-track"><div class="task-prog-fill" style="width:${pct.toFixed(1)}%"></div></div>
+          <span class="task-prog-text">${t.progress} / ${t.target}</span>
+        </div>
+      </div>
+      <div class="task-rewards">${rewardPills.join('')}</div>
+      <button type="button" class="${t.claimable ? 'btn-primary' : 'btn-secondary'}" ${t.claimable ? '' : 'disabled'}>
+        ${t.claimed ? '已领取' : t.claimable ? '领取' : '进行中'}
+      </button>
+    `;
+    const btn = card.querySelector('button');
+    if (t.claimable) {
+      btn.onclick = async () => {
+        const res = await window.desktopAzur.gameClaimTask?.({ taskId: t.id });
+        if (res?.ok) showToast(`已领取「${res.title}」奖励！`);
+        else showToast(res?.error || '领取失败');
+      };
+    }
+    containerEl.appendChild(card);
+  }
+}
+
+function renderTasks() {
+  const tasks = appState?.game?.tasks;
+  if (!tasks) return;
+  const count = Number(tasks.claimableCount) || 0;
+  const navBadge = document.getElementById('nav-tasks-badge');
+  if (navBadge) {
+    navBadge.textContent = String(count);
+    navBadge.classList.toggle('hidden', count <= 0);
+  }
+  const topBadge = document.getElementById('tasks-claimable-badge');
+  if (topBadge) topBadge.textContent = `${count} 可领`;
+  const claimAllBtn = document.getElementById('btn-claim-all-tasks');
+  if (claimAllBtn) claimAllBtn.disabled = count <= 0;
+
+  const dailyDateEl = document.getElementById('tasks-daily-date');
+  if (dailyDateEl) dailyDateEl.textContent = tasks.dailyDate || '';
+  const weeklyKeyEl = document.getElementById('tasks-weekly-key');
+  if (weeklyKeyEl) weeklyKeyEl.textContent = tasks.weeklyKey || '';
+
+  renderTaskList(document.getElementById('tasks-daily-list'), tasks.daily);
+  renderTaskList(document.getElementById('tasks-weekly-list'), tasks.weekly);
 }
 
 function renderAll() {
   renderDock();
   renderSecretaries();
+  renderDormShop();
+  renderTasks();
   renderSettings();
 }
 
@@ -1089,13 +1314,32 @@ document.getElementById('btn-save-settings').addEventListener('click', async () 
       voiceVolume: Number(document.getElementById('win-volume').value) / 100,
       muteVoice: document.getElementById('win-mute').checked,
       showHitZones: document.getElementById('win-hitzones').checked,
-      oathRing: document.getElementById('win-oathring').checked,
       alwaysOnTop: document.getElementById('win-ontop').checked,
       isLocked: document.getElementById('win-locked').checked,
       openAtLogin: !!document.getElementById('win-open-at-login')?.checked,
+      autoHideFullscreen: !!document.getElementById('win-autohide-fs')?.checked,
+      activityAware: document.getElementById('win-activity-aware')?.checked !== false,
+      mailNotify: document.getElementById('win-mail-notify')?.checked !== false,
+      targetFPS: Number(document.getElementById('win-target-fps')?.value) || 0,
+      bubbleTheme: document.getElementById('win-bubble-theme')?.value === 'dark' ? 'dark' : 'light',
     },
   });
   showToast('已保存');
+});
+
+document.getElementById('btn-claim-all-tasks')?.addEventListener('click', async () => {
+  const res = await window.desktopAzur.gameClaimAllTasks?.();
+  if (res?.claimedCount > 0) {
+    showToast(`已领取 ${res.claimedCount} 个任务（+${res.coins} 物资）！`);
+  } else {
+    showToast('当前没有可领取的任务');
+  }
+});
+
+document.getElementById('btn-open-logs')?.addEventListener('click', async () => {
+  const res = await window.desktopAzur.openLogsDir?.();
+  if (res?.ok) showToast(`已打开日志目录：${res.path}`);
+  else showToast(`打开失败：${res?.error || '日志目录未初始化'}`);
 });
 
 window.desktopAzur.onStateUpdated((next) => {

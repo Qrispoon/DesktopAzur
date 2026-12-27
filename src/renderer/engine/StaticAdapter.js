@@ -33,6 +33,9 @@ window.StaticAdapter = class StaticAdapter {
     this.docked = false;
     this.musicMode = false;
     this.patEnjoyTimer = 0;
+    this.moodKey = 'happy';
+    this.activityPosture = 'normal';
+    this.lastLookFlipAt = 0;
     this.isDragging = false;
     this.destroyed = false;
     this.loadSeq = 0;
@@ -196,6 +199,35 @@ window.StaticAdapter = class StaticAdapter {
     this.patEnjoyTimer = active ? 1.5 : 0;
   }
 
+  setMoodState(moodKey) {
+    this.moodKey = String(moodKey || 'happy');
+  }
+
+  setActivityPosture(posture) {
+    this.activityPosture = posture === 'sit' ? 'sit' : 'normal';
+  }
+
+  lookAt(clientX, clientY) {
+    if (!this.isChibi || !this.sprite || this.isDragging || this.chibiState === 'walk' || this.musicMode) return;
+    const now = performance.now();
+    if (now - this.lastLookFlipAt < 350) return;
+    const anchorX = this.stageWidth / 2 + this.offsetX + this.roamX;
+    const dx = clientX - anchorX;
+    if (Math.abs(dx) < 28) return;
+    const nextFacing = dx > 0 ? 1 : -1;
+    if (nextFacing !== this.facing) {
+      this.facing = nextFacing;
+      this.lastLookFlipAt = now;
+    }
+  }
+
+  isIdle() {
+    if (!this.sprite) return false;
+    if (this.isDragging || this.animMode || this.patEnjoyTimer > 0) return false;
+    if (this.isChibi && (this.chibiState === 'walk' || this.chibiState === 'drag')) return false;
+    return true;
+  }
+
   playCelebration() {
     this.animMode = 'celebrate';
     this.animTimer = 0;
@@ -302,24 +334,26 @@ window.StaticAdapter = class StaticAdapter {
       }
 
       if (this.musicMode) {
-        const beat = Math.abs(Math.sin(this.elapsed * 5.2));
-        this.sprite.rotation = Math.sin(this.elapsed * 5.2) * 0.05;
-        this.sprite.position.set(bx, by - beat * 4.5);
-        this.sprite.scale.set(s * fx * (1 + beat * 0.015), s * (1 - beat * 0.015));
+        const wave = Math.sin(this.elapsed * 3.1);
+        const beat = Math.abs(wave);
+        this.sprite.rotation = wave * 0.068;
+        this.sprite.position.set(bx, by - beat * 4.2);
+        this.sprite.scale.set(s * fx * (1 + beat * 0.02), s * (1 - beat * 0.02));
         return;
       }
 
-      const quiet = this.focusMode || this.docked;
+      const quiet = this.focusMode || this.docked || this.activityPosture === 'sit' || this.moodKey === 'sleepy';
       const bob = Math.abs(Math.sin(this.elapsed * (quiet ? 1.5 : 2.1)));
       this.sprite.rotation = Math.sin(this.elapsed * 1.05) * (quiet ? 0.008 : 0.015);
       this.sprite.position.set(bx, by - bob * (quiet ? 2 : 3.5));
       this.sprite.scale.set(s * fx * (1 + bob * 0.012), s * (1 - bob * 0.012));
     } else {
       if (this.musicMode) {
-        const beat = Math.abs(Math.sin(this.elapsed * 5.2));
-        this.sprite.rotation = Math.sin(this.elapsed * 5.2) * 0.02;
-        this.sprite.position.set(bx, by - beat * 3);
-        this.sprite.scale.set(s, s * (1 + beat * 0.008));
+        const wave = Math.sin(this.elapsed * 3.1);
+        const beat = Math.abs(wave);
+        this.sprite.rotation = wave * 0.022;
+        this.sprite.position.set(bx, by - beat * 3.0);
+        this.sprite.scale.set(s, s * (1 + beat * 0.01));
         return;
       }
       const breath = Math.sin(this.elapsed * 1.65);
@@ -445,6 +479,15 @@ window.StaticAdapter = class StaticAdapter {
     return {
       x: this.stageWidth / 2 + this.offsetX + (this.isChibi ? this.roamX : 0),
       y: this.stageHeight - bottomPad + this.offsetY,
+    };
+  }
+
+  getBubbleAnchorPoint() {
+    const b = this.getBounds();
+    if (!b || b.width <= 0 || b.height <= 0) return null;
+    return {
+      x: b.x + b.width / 2,
+      y: b.y,
     };
   }
 

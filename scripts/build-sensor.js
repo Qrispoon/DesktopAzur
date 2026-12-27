@@ -63,9 +63,19 @@ internal static class Program
     [Guid("A95664D2-9614-4F35-A746-DE8DB63617E6"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
     private interface IMMDeviceEnumerator
     {
-        int NotImpl1();
+        [PreserveSig]
+        int EnumAudioEndpoints(int dataFlow, int dwStateMask, out IMMDeviceCollection ppDevices);
         [PreserveSig]
         int GetDefaultAudioEndpoint(int dataFlow, int role, out IMMDevice ppDevice);
+    }
+
+    [Guid("0BD7A1BE-7A1A-44DB-8397-CC5392387B5E"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    private interface IMMDeviceCollection
+    {
+        [PreserveSig]
+        int GetCount(out uint pcDevices);
+        [PreserveSig]
+        int Item(uint nDevice, out IMMDevice ppDevice);
     }
 
     [Guid("D666063F-1587-4E43-81F1-B948E807363F"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
@@ -226,18 +236,13 @@ internal static class Program
                r.Bottom >= mi.rcMonitor.Bottom - 2;
     }
 
-    private static void DetectMediaPlaying(uint selfPid, Dictionary<uint, string> procCache, out bool playing, out string source)
+    private static void CheckDevicePlaying(IMMDevice device, uint selfPid, Dictionary<uint, string> procCache, List<string> sources, HashSet<string> seen)
     {
-        playing = false;
-        source = "";
-        IMMDeviceEnumerator enumerator = null;
-        IMMDevice device = null;
+        if (device == null) return;
         IAudioSessionManager2 mgr = null;
         IAudioSessionEnumerator sessionEnum = null;
         try
         {
-            enumerator = (IMMDeviceEnumerator)(new MMDeviceEnumeratorComObject());
-            if (enumerator.GetDefaultAudioEndpoint(0, 1, out device) != 0 || device == null) return;
             Guid iid = typeof(IAudioSessionManager2).GUID;
             object obj;
             if (device.Activate(ref iid, 23, IntPtr.Zero, out obj) != 0 || obj == null) return;
@@ -276,12 +281,13 @@ internal static class Program
                     if (meter != null)
                     {
                         meter.GetPeakValue(out peak);
-                        if (peak < 0.002f) continue;
+                        if (peak < 0.0006f) continue;
                     }
 
-                    playing = true;
-                    source = proc;
-                    break;
+                    if (!string.IsNullOrEmpty(proc) && seen.Add(proc))
+                    {
+                        sources.Add(proc);
+                    }
                 }
                 finally
                 {
@@ -289,16 +295,79 @@ internal static class Program
                 }
             }
         }
-        catch
-        {
-            playing = false;
-            source = "";
-        }
+        catch { }
         finally
         {
             if (sessionEnum != null) Marshal.ReleaseComObject(sessionEnum);
             if (mgr != null) Marshal.ReleaseComObject(mgr);
-            if (device != null) Marshal.ReleaseComObject(device);
+        }
+    }
+
+    private static void DetectMediaPlaying(uint selfPid, Dictionary<uint, string> procCache, out bool playing, out string source, out List<string> sources)
+    {
+        playing = false;
+        source = "";
+        sources = new List<string>();
+        HashSet<string> seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        IMMDeviceEnumerator enumerator = null;
+        IMMDeviceCollection collection = null;
+        try
+        {
+            enumerator = (IMMDeviceEnumerator)(new MMDeviceEnumeratorComObject());
+            // 遍历所有活跃播放端点 (eRender=0, DEVICE_STATE_ACTIVE=1)，兼容蓝牙耳机/USB DAC/多声卡
+            if (enumerator.EnumAudioEndpoints(0, 1, out collection) == 0 && collection != null)
+            {
+                uint devCount = 0;
+                collection.GetCount(out devCount);
+                for (uint d = 0; d < devCount; d++)
+                {
+                    IMMDevice dev = null;
+                    try
+                    {
+                        if (collection.Item(d, out dev) == 0 && dev != null)
+                        {
+                            CheckDevicePlaying(dev, selfPid, procCache, sources, seen);
+                        }
+                    }
+                    finally
+                    {
+                        if (dev != null) Marshal.ReleaseComObject(dev);
+                    }
+                }
+            }
+
+            // 兜底检查默认播放设备 (eConsole=0 / eMultimedia=1)
+            for (int role = 0; role <= 1; role++)
+            {
+                IMMDevice defDev = null;
+                try
+                {
+                    if (enumerator.GetDefaultAudioEndpoint(0, role, out defDev) == 0 && defDev != null)
+                    {
+                        CheckDevicePlaying(defDev, selfPid, procCache, sources, seen);
+                    }
+                }
+                finally
+                {
+                    if (defDev != null) Marshal.ReleaseComObject(defDev);
+                }
+            }
+
+            if (sources.Count > 0)
+            {
+                playing = true;
+                source = sources[0];
+            }
+        }
+        catch
+        {
+            playing = false;
+            source = "";
+            sources.Clear();
+        }
+        finally
+        {
+            if (collection != null) Marshal.ReleaseComObject(collection);
             if (enumerator != null) Marshal.ReleaseComObject(enumerator);
         }
     }
@@ -376,6 +445,7 @@ internal static class Program
 
         bool lastMediaPlaying = false;
         string lastMediaSource = "";
+        List<string> lastMediaSources = new List<string>();
 
         string line;
         while ((line = Console.ReadLine()) != null)
@@ -470,7 +540,7 @@ internal static class Program
 
             if (withMedia)
             {
-                DetectMediaPlaying(selfPid, procCache, out lastMediaPlaying, out lastMediaSource);
+                DetectMediaPlaying(selfPid, procCache, out lastMediaPlaying, out lastMediaSource, out lastMediaSources);
             }
 
             StringBuilder sb = new StringBuilder(2048);
@@ -484,7 +554,13 @@ internal static class Program
             }
             sb.Append("],\\"media\\":{\\"playing\\":"); sb.Append(lastMediaPlaying ? "true" : "false");
             sb.Append(",\\"source\\":"); AppendJsonString(sb, lastMediaSource);
-            sb.Append("}}");
+            sb.Append(",\\"sources\\":[");
+            for (int i = 0; i < lastMediaSources.Count; i++)
+            {
+                if (i > 0) sb.Append(',');
+                AppendJsonString(sb, lastMediaSources[i]);
+            }
+            sb.Append("]}}");
 
             Console.WriteLine(sb.ToString());
             Console.Out.Flush();

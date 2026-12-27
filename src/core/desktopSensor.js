@@ -15,6 +15,7 @@ class DesktopSensor extends EventEmitter {
   constructor(options = {}) {
     super();
     this.customExePath = options.exePath || '';
+    this.logger = options.logger || null;
     this.proc = null;
     this.timer = null;
     this.restartTimer = null;
@@ -73,8 +74,10 @@ class DesktopSensor extends EventEmitter {
     const exePath = this.resolveSensorExe();
     if (!exePath) {
       console.warn('[DesktopSensor] 未找到预编译 DesktopSensor.exe，桌面窗口吸附与媒体感知已静默停用');
+      this.logger?.warn('SENSOR', '未找到预编译 DesktopSensor.exe，桌面感知停用');
       return;
     }
+    this.logger?.info('SENSOR', '启动原生桌面感知工具', { exePath });
 
     try {
       const child = spawn(exePath, [], {
@@ -85,6 +88,7 @@ class DesktopSensor extends EventEmitter {
 
       child.on('error', (err) => {
         console.warn('[DesktopSensor] 子进程启动失败:', err?.message || err);
+        this.logger?.error('SENSOR', 'DesktopSensor 子进程启动失败', { error: err?.message || String(err) });
         if (this.proc === child) this.proc = null;
         this.ready = false;
         this.inFlight = false;
@@ -115,6 +119,7 @@ class DesktopSensor extends EventEmitter {
               this.ready = true;
               this.dpiAware = msg.dpiAware !== false;
               this.restartCount = 0;
+              this.logger?.info('SENSOR', 'DesktopSensor 就绪', { dpiAware: this.dpiAware });
               this.pollNow(true);
               this.scheduleNext();
             } else {
@@ -197,6 +202,7 @@ class DesktopSensor extends EventEmitter {
     this.inFlightTimer = setTimeout(() => {
       if (!this.inFlight) return;
       this.inFlight = false;
+      this.logger?.warn('SENSOR', 'DesktopSensor 轮询超时 (4.5s)，尝试重启自愈');
       // 看门狗超时：温和重建子进程以自愈
       if (this.proc && !this.proc.killed) {
         try {

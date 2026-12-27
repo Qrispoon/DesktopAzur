@@ -28,8 +28,19 @@ if (fs.existsSync(path.join(ROOT, 'data'))) {
   copyDir(path.join(ROOT, 'data'), DATA_OUT);
 }
 const sensorSrc = path.join(ROOT, 'build', 'DesktopSensor.exe');
+const sensorDst = path.join(RES, 'DesktopSensor.exe');
 if (fs.existsSync(sensorSrc)) {
-  fs.copyFileSync(sensorSrc, path.join(RES, 'DesktopSensor.exe'));
+  try {
+    const needCopy =
+      !fs.existsSync(sensorDst) ||
+      fs.statSync(sensorSrc).size !== fs.statSync(sensorDst).size ||
+      fs.statSync(sensorSrc).mtimeMs > fs.statSync(sensorDst).mtimeMs;
+    if (needCopy) {
+      fs.copyFileSync(sensorSrc, sensorDst);
+    }
+  } catch (err) {
+    console.warn(`⚠️ DesktopSensor.exe 正被运行中的进程占用，已跳过覆盖（重启桌宠后生效）：${err?.code || err?.message}`);
+  }
 }
 
 console.log(`✅ 热同步完成 (${Date.now() - t0}ms) -> ${APP_OUT}`);

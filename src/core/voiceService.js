@@ -11,17 +11,41 @@ const ZONE_KEY_CANDIDATES = {
   login: ['login', 'home'],
   home: ['home', 'login'],
   idle: ['main1', 'main2', 'main3', 'main4_ex', 'detail'],
-  idle_low: ['feeling1', 'feeling2', 'main1', 'main2', 'detail'],
+  idle_low: ['main1', 'main2', 'main3', 'detail'],
   idle_high: ['feeling4', 'feeling5', 'feeling3', 'main4_ex', 'main3'],
   propose: ['propose', 'feeling5'],
-  focus_start: ['mission', 'detail', 'skill', 'main1'],
+  focus_start: ['skill', 'battle', 'mission', 'detail'],
   focus_poke: ['mission', 'touch', 'main2'],
-  focus_complete: ['mission_complete', 'mvp', 'feeling5', 'home'],
+  focus_complete: ['mission_complete', 'home', 'feeling5'],
+  focus_complete_mvp: ['mvp', 'mission_complete', 'feeling5', 'home'],
   focus_abort: ['lose', 'hp_warning', 'touch', 'main1'],
   break_end: ['expedition', 'home', 'login'],
+  battle_cheer: ['battle', 'skill', 'mission'],
+  mission_complete: ['mission_complete', 'expedition', 'home'],
+  mvp: ['mvp', 'mission_complete', 'home'],
+  mail: ['mail', 'expedition', 'detail'],
+  profile: ['profile', 'login', 'detail'],
+  hp_warning: ['hp_warning', 'lose', 'touch'],
   switch: ['skill', 'detail', 'main2', 'login'],
   night: ['hp_warning', 'main3', 'home', 'detail'],
   night_ide: ['hp_warning', 'main3', 'home', 'detail'],
+};
+
+const STRICT_PRIORITY_ZONES = new Set([
+  'login',
+  'home',
+  'profile',
+  'mail',
+  'mvp',
+  'focus_complete_mvp',
+  'mission_complete',
+  'hp_warning',
+  'focus_abort',
+]);
+
+const MULTI_PRIMARY_ZONES = {
+  battle_cheer: { primary: ['battle', 'skill'], fallback: ['mission'] },
+  focus_start: { primary: ['skill', 'battle', 'mission'], fallback: ['detail'] },
 };
 
 const ZONE_LABELS = {
@@ -39,12 +63,59 @@ const ZONE_LABELS = {
   focus_start: '专注开始',
   focus_poke: '专注中',
   focus_complete: '专注完成',
+  focus_complete_mvp: '专注凯旋',
   focus_abort: '专注中断',
   break_end: '休息结束',
+  battle_cheer: '出击助威',
+  mission_complete: '任务完成',
+  mvp: '战斗MVP',
+  mail: '邮件提醒',
+  profile: '自我介绍',
+  hp_warning: '告急提醒',
   switch: '登场',
   night: '深夜',
   night_ide: '深夜陪伴',
 };
+
+const VOICE_KEY_LABELS = {
+  login: '登录',
+  home: '回港',
+  main1: '主界面1',
+  main2: '主界面2',
+  main3: '主界面3',
+  main4_ex: '主界面4 (EX)',
+  detail: '详情',
+  profile: '自我介绍',
+  headtouch: '摸头',
+  touch: '普通触摸',
+  touch2: '特殊触摸',
+  feeling1: '好感-失望',
+  feeling2: '好感-陌生',
+  feeling3: '好感-友好',
+  feeling4: '好感-喜欢',
+  feeling5: '好感-爱',
+  propose: '誓约',
+  mission: '任务提醒',
+  mission_complete: '任务完成',
+  expedition: '委托完成',
+  mail: '邮件提醒',
+  battle: '出击',
+  mvp: '战斗MVP',
+  skill: '技能',
+  hp_warning: '血量告急',
+  lose: '失败',
+};
+
+function getVoiceKeyLabel(key) {
+  const k = String(key || '');
+  if (VOICE_KEY_LABELS[k]) return VOICE_KEY_LABELS[k];
+  if (k.endsWith('_ex')) {
+    const base = k.slice(0, -3);
+    if (VOICE_KEY_LABELS[base]) return `${VOICE_KEY_LABELS[base]} (EX)`;
+    return `${base} (EX)`;
+  }
+  return k;
+}
 
 const FALLBACK_LINES = {
   head: ['唔嗯……莫要随便摸头啦！……虽说手还挺暖和的。', '这种摸头方式可是会让人犯困的哦。'],
@@ -60,8 +131,15 @@ const FALLBACK_LINES = {
   focus_start: ['好，开始专注吧！我会乖乖在旁边陪着你的。', '打起精神来，这段时间不许偷偷摸鱼哦！'],
   focus_poke: ['喂，现在还在专注呢，别分心呀！', '等倒计时结束再陪你玩嘛~'],
   focus_complete: ['辛苦啦，任务圆满完成！快起来活动一下吧！', '干得漂亮，不愧是我最信任的指挥官！'],
+  focus_complete_mvp: ['太帅啦，这一局妥妥的 MVP！快好好歇一下吧！', '大获全胜！不愧是我的指挥官！'],
   focus_abort: ['呜……怎么中途放弃了呀？下次一定能坚持到底的。', '休息好了就再挑战一次吧，我陪着你。'],
   break_end: ['休息时间到啦，准备好继续了吗？', '呼——伸个懒腰，我们接着出发吧！'],
+  battle_cheer: ['出击顺利哦，指挥官！我就在港区等你凯旋！', '武运昌隆！打完记得早点回来报道呀~'],
+  mission_complete: ['任务报酬已经领到手啦，真棒！', '干得不错呢，又有新收获了~'],
+  mvp: ['恭喜凯旋！这波表现绝对是 MVP 级别呢！', '欢迎回来，今天也大显身手啦！'],
+  mail: ['指挥官，好像收到新消息了哦，抽空瞄一眼吧~', '叮咚~ 有新邮件或消息来啦！'],
+  profile: ['初次见面，指挥官。今后就请多多指教啦！', '终于见到你啦，从今天起我就是你的专属秘书舰哦~'],
+  hp_warning: ['指挥官，状态有点告急啦，快检查一下补给或电量吧！', '呜……快撑不住了，快来照顾一下我嘛！'],
   switch: ['交给我来执勤吧，指挥官！'],
   night: ['已经很晚了哦，再熬夜的话可要扛不住啦……', '早点休息吧，剩下的明天再说好不好？'],
   night_ide: [
@@ -116,8 +194,23 @@ class VoiceService {
     const vBundled = this.bundledDataDir
       ? this.readJsonSafe(path.join(this.bundledDataDir, 'voices_index.json'))
       : null;
-    this.voicesSkins = vUser?.skins || vBundled?.skins || {};
-    this.sdPrefabs = vUser?.sdPrefabs || vBundled?.sdPrefabs || {};
+    const hasMvpKey = (idx) => {
+      if (!idx?.skins) return false;
+      for (const s of Object.values(idx.skins)) {
+        if (s?.zh?.mvp || s?.links?.mvp) return true;
+      }
+      return false;
+    };
+    let chosenVoices = vUser || vBundled;
+    if (vUser && vBundled) {
+      const userTime = Date.parse(vUser.builtAt || '') || 0;
+      const bundledTime = Date.parse(vBundled.builtAt || '') || 0;
+      if (bundledTime > userTime || (!hasMvpKey(vUser) && hasMvpKey(vBundled))) {
+        chosenVoices = vBundled;
+      }
+    }
+    this.voicesSkins = chosenVoices?.skins || {};
+    this.sdPrefabs = chosenVoices?.sdPrefabs || vUser?.sdPrefabs || vBundled?.sdPrefabs || {};
 
     const rUser = this.readJsonSafe(path.join(this.cacheDir, 'l2d_rules_index.json'));
     const rBundled = this.bundledDataDir
@@ -231,13 +324,141 @@ class VoiceService {
     return '';
   }
 
+  getSkinPoolKey({ voiceSkinId, skinId, shipId }) {
+    const resolved = this.resolveKnownSkinId({ voiceSkinId, skinId, shipId });
+    return String(resolved || skinId || shipId || '');
+  }
+
+  buildMergedVoices(targetSkinId) {
+    const baseSkinId =
+      targetSkinId && /^\d+$/.test(targetSkinId)
+        ? String(Math.floor(Number(targetSkinId) / 10) * 10)
+        : '';
+    const merged = {};
+    const ownerMap = {};
+    const enMap = {};
+    const sourceMap = {};
+
+    const skinEntry = targetSkinId ? this.voicesSkins?.[targetSkinId] || {} : {};
+    const baseEntry =
+      baseSkinId && baseSkinId !== targetSkinId ? this.voicesSkins?.[baseSkinId] || {} : {};
+
+    for (const [k, v] of Object.entries(baseEntry.zh || {})) {
+      if (!v) continue;
+      merged[k] = v;
+      ownerMap[k] = baseSkinId;
+      enMap[k] = baseEntry.en?.[k] || '';
+      sourceMap[k] = 'inherited';
+    }
+    for (const [k, v] of Object.entries(skinEntry.zh || {})) {
+      if (!v) continue;
+      merged[k] = v;
+      ownerMap[k] = targetSkinId;
+      enMap[k] = skinEntry.en?.[k] || '';
+      sourceMap[k] = 'skin';
+    }
+
+    // 若本地预编译索引无数据，用 builtinVoices 兜底
+    if (!Object.keys(merged).length && targetSkinId && this.builtinVoices?.[targetSkinId]?.voices) {
+      const bVoices = this.builtinVoices[targetSkinId].voices;
+      for (const [k, v] of Object.entries(bVoices)) {
+        if (!v?.zh && !v?.en) continue;
+        merged[k] = v.zh || v.en;
+        ownerMap[k] = targetSkinId;
+        enMap[k] = v.en || '';
+        sourceMap[k] = 'builtin';
+      }
+    }
+
+    return { merged, ownerMap, enMap, sourceMap, baseSkinId };
+  }
+
+  getDefaultIdleKeys(merged, { affection = 50, isOath = false } = {}) {
+    const aff = Number(affection) || 0;
+    const base = ['main1', 'main2', 'main3', 'detail'];
+    if (isOath || aff >= 90) {
+      base.push('main4_ex', 'feeling3', 'feeling4', 'feeling5', 'feeling5_ex');
+    } else if (aff >= 60) {
+      base.push('feeling3', 'feeling4');
+    } else if (aff >= 30) {
+      base.push('feeling3');
+    }
+    // 绝不默认包含 feeling1（失望）
+    const unique = [...new Set(base)].filter((k) => merged[k] && k !== 'feeling1');
+    if (unique.length) return unique;
+    return Object.keys(merged).filter((k) => k !== 'feeling1' && k !== 'feeling2' && k !== 'lose' && k !== 'hp_warning');
+  }
+
+  getVoiceCatalog({
+    shipId,
+    skinId,
+    voiceSkinId,
+    affection = 50,
+    isOath = false,
+    voicePoolConfig = null,
+  } = {}) {
+    const targetSkinId = this.resolveKnownSkinId({ voiceSkinId, skinId, shipId });
+    const poolKey = this.getSkinPoolKey({ voiceSkinId, skinId, shipId });
+    const { merged, ownerMap, sourceMap } = this.buildMergedVoices(targetSkinId);
+    const defaultIdleKeys = this.getDefaultIdleKeys(merged, { affection, isOath });
+    const customList = voicePoolConfig?.bySkin?.[poolKey];
+    const hasCustom = Array.isArray(customList);
+    const enabledSet = new Set(hasCustom ? customList.filter((k) => merged[k]) : defaultIdleKeys);
+
+    const orderKeys = [
+      'login', 'login_ex', 'home', 'home_ex',
+      'main1', 'main1_ex', 'main2', 'main2_ex', 'main3', 'main3_ex', 'main4_ex',
+      'detail', 'detail_ex', 'profile',
+      'headtouch', 'headtouch_ex', 'touch', 'touch_ex', 'touch2', 'touch2_ex',
+      'feeling1', 'feeling2', 'feeling3', 'feeling4', 'feeling5', 'feeling5_ex',
+      'propose',
+      'mission', 'mission_ex', 'mission_complete', 'mission_complete_ex',
+      'expedition', 'expedition_ex', 'mail', 'mail_ex',
+      'battle', 'battle_ex', 'mvp', 'mvp_ex',
+      'skill', 'skill_ex', 'hp_warning', 'hp_warning_ex', 'lose', 'lose_ex',
+    ];
+    const allKeys = Object.keys(merged);
+    allKeys.sort((a, b) => {
+      const ia = orderKeys.indexOf(a);
+      const ib = orderKeys.indexOf(b);
+      if (ia >= 0 && ib >= 0) return ia - ib;
+      if (ia >= 0) return -1;
+      if (ib >= 0) return 1;
+      return a.localeCompare(b);
+    });
+
+    const items = allKeys.map((key) => ({
+      key,
+      label: getVoiceKeyLabel(key),
+      text: merged[key],
+      ownerSkinId: ownerMap[key] || targetSkinId,
+      source: sourceMap[key] || 'skin',
+      isEx: key.endsWith('_ex'),
+      inDefaultPool: defaultIdleKeys.includes(key),
+      enabled: enabledSet.has(key),
+      hasAudio: !!this.findAudioLink(ownerMap[key] || targetSkinId, key),
+    }));
+
+    return {
+      ok: true,
+      skinPoolKey: poolKey,
+      targetSkinId,
+      hasCustom,
+      items,
+      defaultIdleKeys,
+    };
+  }
+
   async getInteraction({
     shipId,
     skinId,
     voiceSkinId,
     zone = 'body',
     preferredKey = '',
+    strictKey = '',
     isOath = false,
+    affection = 50,
+    voicePoolConfig = null,
   }) {
     const normZone = ZONE_KEY_CANDIDATES[zone] ? zone : 'body';
     const zoneLabel = ZONE_LABELS[normZone] || '互动';
@@ -259,24 +480,16 @@ class VoiceService {
     if (targetSkinId && this.voicesSkins) {
       const skinEntry = this.voicesSkins[targetSkinId] || {};
       const baseEntry = baseSkinId && baseSkinId !== targetSkinId ? this.voicesSkins[baseSkinId] || {} : {};
-      const skinZh = skinEntry.zh || {};
-      const baseZh = baseEntry.zh || {};
-
-      const merged = {};
-      const ownerMap = {};
-      for (const [k, v] of Object.entries(baseZh)) {
-        merged[k] = v;
-        ownerMap[k] = baseSkinId;
-      }
-      for (const [k, v] of Object.entries(skinZh)) {
-        merged[k] = v;
-        ownerMap[k] = targetSkinId;
-      }
+      const { merged, ownerMap, enMap } = this.buildMergedVoices(targetSkinId);
 
       if (Object.keys(merged).length) {
         let available = [];
+        // -1. 开发者工具严格试听指定 Key
+        if (strictKey && merged[strictKey]) {
+          available = [strictKey];
+        }
         // 0. 誓约台词严格唯一优先
-        if (normZone === 'propose' && merged.propose) {
+        if (!available.length && normZone === 'propose' && merged.propose) {
           available = ['propose'];
         }
         // 1. 优先严格匹配动作同步传来的 preferredKey（誓约状态优先 EX 版本）
@@ -288,16 +501,57 @@ class VoiceService {
             available = [preferredKey];
           }
         }
-        // 1.5 互动频率彩蛋池（低/高频率优先命中 feeling1~5）
-        if (!available.length && normZone === 'idle_low') {
-          const lowFeelings = ['feeling1', 'feeling2'].filter((k) => merged[k]);
-          if (lowFeelings.length) available = lowFeelings;
-        } else if (!available.length && normZone === 'idle_high') {
-          const highFeelings = ['feeling5_ex', 'feeling5', 'feeling4', 'feeling3'].filter((k) => merged[k]);
-          if (highFeelings.length) available = highFeelings;
+        // 1.5 待机随机闲聊池：支持开发者工具自定义覆盖，否则按亲密度档位（绝不包含 feeling1）
+        if (!available.length && (normZone === 'idle' || normZone === 'idle_low' || normZone === 'idle_high')) {
+          const poolKey = this.getSkinPoolKey({ voiceSkinId, skinId, shipId });
+          const customList = voicePoolConfig?.bySkin?.[poolKey];
+          if (Array.isArray(customList)) {
+            const validCustom = customList.filter((k) => merged[k]);
+            if (validCustom.length) available = validCustom;
+          }
+          if (!available.length) {
+            available = this.getDefaultIdleKeys(merged, { affection, isOath });
+          }
         }
-        // 2. 否则按区域选择（誓约状态优先使用对应区域的 *_ex 语音）
-        if (!available.length) {
+        // 2. 否则按区域语义选择
+        if (!available.length && STRICT_PRIORITY_ZONES.has(normZone)) {
+          // 强语义单主轴：按顺序依次找第一个可用键（每个键誓约态优先其 _ex，绝不让兜底键的 _ex 抢走主语义键）
+          for (const k of baseCandidates) {
+            const exKey = `${k}_ex`;
+            if (isOath && merged[exKey]) {
+              available = [exKey];
+              break;
+            }
+            if (merged[k]) {
+              available = [k];
+              break;
+            }
+          }
+        } else if (!available.length && MULTI_PRIMARY_ZONES[normZone]) {
+          // 多主轴轮播：优先在主语义组中收集所有可用键（誓约优先其 _ex），全无再降级到兜底组
+          const spec = MULTI_PRIMARY_ZONES[normZone];
+          const primaryPool = [];
+          for (const k of spec.primary) {
+            const exKey = `${k}_ex`;
+            if (isOath && merged[exKey]) primaryPool.push(exKey);
+            else if (merged[k]) primaryPool.push(k);
+          }
+          if (primaryPool.length) {
+            available = primaryPool;
+          } else {
+            for (const k of spec.fallback) {
+              const exKey = `${k}_ex`;
+              if (isOath && merged[exKey]) {
+                available = [exKey];
+                break;
+              }
+              if (merged[k]) {
+                available = [k];
+                break;
+              }
+            }
+          }
+        } else if (!available.length) {
           if (isOath) {
             const exPool = baseCandidates
               .map((k) => `${k}_ex`)
@@ -317,9 +571,14 @@ class VoiceService {
             else if (merged.touch2) available = ['touch2'];
           }
         }
+        if (!available.length) {
+          available = Object.keys(merged).filter((k) => k !== 'feeling1');
+        }
         if (!available.length) available = Object.keys(merged);
 
-        const voiceKey = this.pickKey(`cn:${targetSkinId}:${normZone}`, available);
+        const voiceKey = strictKey && merged[strictKey]
+          ? strictKey
+          : this.pickKey(`cn:${targetSkinId}:${normZone}`, available);
         if (voiceKey && merged[voiceKey]) {
           const audioOwnerId = ownerMap[voiceKey] || targetSkinId;
           const link =
@@ -333,7 +592,7 @@ class VoiceService {
             voiceKey,
             zoneLabel,
             text: merged[voiceKey],
-            en: (audioOwnerId === targetSkinId ? skinEntry.en?.[voiceKey] : baseEntry.en?.[voiceKey]) || '',
+            en: enMap[voiceKey] || (audioOwnerId === targetSkinId ? skinEntry.en?.[voiceKey] : baseEntry.en?.[voiceKey]) || '',
             audioRel,
           };
         }
@@ -410,4 +669,4 @@ class VoiceService {
   }
 }
 
-module.exports = { VoiceService };
+module.exports = { VoiceService, VOICE_KEY_LABELS, getVoiceKeyLabel };

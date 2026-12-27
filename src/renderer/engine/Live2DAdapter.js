@@ -78,6 +78,7 @@ window.Live2DAdapter = class Live2DAdapter {
     this.patEnjoyTimer = 0;
     this.patEnjoyAlpha = 0;
     this._beforeUpdateHandler = null;
+    this.headDrawableId = null;
   }
 
   async load(modelUrl) {
@@ -91,7 +92,7 @@ window.Live2DAdapter = class Live2DAdapter {
 
     const model = await window.PIXI.live2d.Live2DModel.from(modelUrl, {
       autoInteract: false,
-      autoUpdate: true,
+      autoUpdate: false,
     });
 
     for (const tex of model.textures || []) {
@@ -159,6 +160,17 @@ window.Live2DAdapter = class Live2DAdapter {
         model.update(16);
       } catch {}
     }
+
+    // 预解析头部 Drawable ID，避免气泡定位时反复全量扫描
+    this.headDrawableId = null;
+    try {
+      const ids = model.internalModel?.getDrawableIDs?.() || [];
+      this.headDrawableId =
+        ids.find((id) => /^touchhead/i.test(id)) ||
+        ids.find((id) => /hit.*head/i.test(id)) ||
+        ids.find((id) => /(head|face)/i.test(id) && !/(bg|back|shadow)/i.test(id)) ||
+        null;
+    } catch {}
   }
 
   writeCoreParam(core, paramId, value, mode = 1) {
@@ -1607,12 +1619,12 @@ window.Live2DAdapter = class Live2DAdapter {
     if (!core) return;
     const actionPlaying = this.isActionPlaying();
 
-    // 1. 放歌时柔和节奏晃头（Additive 叠加，不破坏原有动作和视线跟踪）
+    // 1. 放歌时柔和慢节奏晃头（Additive 叠加，不破坏原有动作和视线跟踪）
     if (this.musicMode && !this.isDragging && !actionPlaying && !this.activeDrags.length) {
-      const beat = this.musicTime * 1.35 * Math.PI * 2;
-      const headZ = Math.sin(beat) * 4.5;
-      const headY = Math.sin(beat * 2) * 2.2;
-      const bodyZ = Math.sin(beat) * 1.8;
+      const beat = this.musicTime * 0.72 * Math.PI * 2;
+      const headZ = Math.sin(beat) * 6.5;
+      const headY = Math.sin(beat * 2) * 2.6;
+      const bodyZ = Math.sin(beat) * 2.6;
       const pAngleZ = this.findExistingParamId(['ParamAngleZ', 'PARAM_ANGLE_Z']);
       const pAngleY = this.findExistingParamId(['ParamAngleY', 'PARAM_ANGLE_Y']);
       const pBodyZ = this.findExistingParamId(['ParamBodyAngleZ', 'PARAM_BODY_ANGLE_Z']);
@@ -1909,6 +1921,11 @@ window.Live2DAdapter = class Live2DAdapter {
         this.playMotion(target.group, target.index, true);
       }
     }
+
+    // 统一由主 app.ticker 驱动模型更新（消除双 Ticker 错拍与后台残留开销）
+    if (this.model && typeof this.model.update === 'function') {
+      this.model.update(Math.min(100, Math.max(0, Number(deltaMS) || 16.67)));
+    }
   }
 
   hitTest(clientX, clientY) {
@@ -1931,6 +1948,26 @@ window.Live2DAdapter = class Live2DAdapter {
       x: this.stageWidth / 2 + this.offsetX,
       y: this.stageHeight - 10 + this.offsetY,
     };
+  }
+
+  isIdle() {
+    if (!this.model) return false;
+    return !this.isActionPlaying() && !this.isDragging && this.activeDrags.length === 0;
+  }
+
+  getBubbleAnchorPoint() {
+    if (!this.model) return null;
+    try {
+      if (this.headDrawableId) {
+        const r = this.getDrawableScreenRect(this.headDrawableId);
+        if (r && r.width > 12 && r.height > 12) {
+          return { x: r.x + r.width / 2, y: r.y };
+        }
+      }
+    } catch {}
+    const b = this.getBounds();
+    if (!b || b.width <= 0 || b.height <= 0) return null;
+    return { x: this.stageWidth / 2 + this.offsetX, y: b.y + Math.min(28, b.height * 0.06) };
   }
 
   exportL2dState() {

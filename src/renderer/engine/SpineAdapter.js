@@ -30,6 +30,10 @@ window.SpineAdapter = class SpineAdapter {
     this.musicMode = false;
     this.musicElapsed = 0;
     this.patEnjoyTimer = 0;
+    this.moodKey = 'happy';
+    this.activityPosture = 'normal';
+    this.isDragging = false;
+    this.lastLookFlipAt = 0;
     this.clampLiftY = 0;
     this.clampCheckAcc = 0;
     this.loadedUrl = '';
@@ -55,6 +59,7 @@ window.SpineAdapter = class SpineAdapter {
     }
 
     const spineObj = new window.PIXI.spine.Spine(resource.spineData);
+    spineObj.autoUpdate = false;
     this.spineObj = spineObj;
     if (spineObj.state?.data) {
       spineObj.state.data.defaultMix = 0.2;
@@ -165,13 +170,14 @@ window.SpineAdapter = class SpineAdapter {
   }
 
   setDragging(dragging) {
+    this.isDragging = !!dragging;
     if (!this.isChibi || !this.spineObj) return;
     if (dragging) {
       this.chibiState = 'drag';
       const dragAnim = this.findAnim(['tuozhuai', 'drag']);
       if (dragAnim) this.playAnimation(dragAnim, true);
     } else if (this.chibiState === 'drag') {
-      if (this.focusMode || this.docked) {
+      if (this.focusMode || this.docked || this.activityPosture === 'sit') {
         this.chibiState = 'sit';
         const sitAnim = this.findAnim(['sit', 'zuo', 'sleep']) || this.defaultIdleAnim;
         if (sitAnim) this.playAnimation(sitAnim, true);
@@ -181,6 +187,55 @@ window.SpineAdapter = class SpineAdapter {
         if (this.defaultIdleAnim) this.playAnimation(this.defaultIdleAnim, true);
       }
     }
+  }
+
+  setMoodState(moodKey) {
+    this.moodKey = String(moodKey || 'happy');
+  }
+
+  setActivityPosture(posture) {
+    const next = posture === 'sit' ? 'sit' : 'normal';
+    if (this.activityPosture === next) return;
+    this.activityPosture = next;
+    if (!this.isChibi || !this.spineObj || this.isDragging || this.focusMode || this.docked) return;
+    if (next === 'sit') {
+      const sitAnim = this.findAnim(['sit', 'zuo', 'sleep']);
+      if (sitAnim) {
+        this.chibiState = 'sit';
+        this.roamTargetX = this.roamX;
+        this.playAnimation(sitAnim, true);
+      }
+    } else if (this.chibiState === 'sit') {
+      this.chibiState = 'stand';
+      this.chibiStateTimer = 3.5 + Math.random() * 3;
+      if (this.defaultIdleAnim) this.playAnimation(this.defaultIdleAnim, true);
+    }
+  }
+
+  lookAt(clientX, clientY) {
+    if (!this.isChibi || !this.spineObj || this.isDragging) return;
+    if (this.chibiState !== 'stand' || this.isOneShotPlaying() || this.musicMode) return;
+    const now = performance.now();
+    if (now - this.lastLookFlipAt < 350) return;
+    const anchorX = this.stageWidth / 2 + this.offsetX + this.roamX;
+    const dx = clientX - anchorX;
+    if (Math.abs(dx) < 28) return;
+    const nextFacing = dx > 0 ? 1 : -1;
+    if (nextFacing !== this.facing) {
+      this.facing = nextFacing;
+      this.lastLookFlipAt = now;
+      this.applyTransform();
+    }
+  }
+
+  isIdle() {
+    if (!this.spineObj) return false;
+    if (this.isDragging || this.patEnjoyTimer > 0) return false;
+    if (this.isOneShotPlaying()) return false;
+    if (this.isChibi) {
+      return this.chibiState === 'stand' || this.chibiState === 'sit';
+    }
+    return true;
   }
 
   setFocusMode(active) {
@@ -287,28 +342,52 @@ window.SpineAdapter = class SpineAdapter {
 
   playInteraction(zone) {
     if (!this.animations.length) return;
-    const zoneKeywords = this.isChibi
-      ? {
-          head: ['touch', 'victory', 'cheer', 'happy', 'move'],
-          pat: ['touch', 'victory', 'cheer', 'happy', 'move'],
-          special: ['victory', 'cheer', 'skill', 'touch'],
-          drag: ['drag', 'tuozhuai', 'move'],
-          body: ['touch', 'victory', 'cheer', 'move'],
-        }
-      : {
-          head: ['head', 'touch_head', 'pat', 'touch'],
-          pat: ['head', 'touch_head', 'pat', 'touch'],
-          special: ['special', 'touch_special', 'drag', 'touch'],
-          drag: ['drag', 'touch_drag', 'touch'],
-          body: ['touch', 'tap', 'login', 'drag'],
-        };
-    const keys = zoneKeywords[zone] || zoneKeywords.body;
     const nonIdle = this.animations.filter((n) => n !== this.defaultIdleAnim);
+    if (this.isChibi) {
+      const priorityMap = {
+        head: ['touch', 'dance', 'stand2', 'happy', 'cheer', 'victory'],
+        pat: ['touch', 'dance', 'stand2', 'happy', 'cheer', 'victory'],
+        special: ['skill', 'attack', 'yun', 'dead', 'victory', 'cheer', 'touch'],
+        drag: ['tuozhuai', 'drag', 'move'],
+        body: ['stand2', 'dance', 'victory', 'cheer', 'touch'],
+      };
+      const order = priorityMap[zone] || priorityMap.body;
+      for (const kw of order) {
+        const exact = nonIdle.find((n) => n.toLowerCase() === kw);
+        if (exact) {
+          this.playOneShotEmote(exact);
+          return exact;
+        }
+        const partial = nonIdle.find((n) => n.toLowerCase().includes(kw));
+        if (partial) {
+          this.playOneShotEmote(partial);
+          return partial;
+        }
+      }
+      const safeFallback = nonIdle.filter(
+        (n) => !/(move|walk|run|sit|sleep|zuo)/i.test(n)
+      );
+      const pool = safeFallback.length ? safeFallback : nonIdle;
+      if (!pool.length) return;
+      const pick = pool[Math.floor(Math.random() * pool.length)];
+      this.playOneShotEmote(pick);
+      return pick;
+    }
+
+    const zoneKeywords = {
+      head: ['head', 'touch_head', 'pat', 'touch'],
+      pat: ['head', 'touch_head', 'pat', 'touch'],
+      special: ['special', 'touch_special', 'drag', 'touch'],
+      drag: ['drag', 'touch_drag', 'touch'],
+      body: ['touch', 'tap', 'login', 'drag'],
+    };
+    const keys = zoneKeywords[zone] || zoneKeywords.body;
     const matched = nonIdle.filter((n) => keys.some((k) => n.toLowerCase().includes(k)));
     const pool = matched.length ? matched : nonIdle;
     if (!pool.length) return;
     const pick = pool[Math.floor(Math.random() * pool.length)];
     this.playOneShotEmote(pick);
+    return pick;
   }
 
   detectZone(clientX, clientY) {
@@ -352,6 +431,7 @@ window.SpineAdapter = class SpineAdapter {
   update(deltaMS = 16.67) {
     if (!this.spineObj) return;
     const dt = Math.min(0.1, Math.max(0, (deltaMS || 16.67) * 0.001));
+    this.spineObj.update(dt);
     this.musicElapsed += dt;
 
     if (this.hiddenSlots.size) {
@@ -370,12 +450,17 @@ window.SpineAdapter = class SpineAdapter {
       this.clampChibiBottomInStage(this.baseScale * this.userScale, dt);
     } else if (this.musicMode && this.chibiState !== 'drag' && this.chibiState !== 'walk') {
       const s = this.baseScale * this.userScale;
-      const sway = Math.sin(this.musicElapsed * 5.2) * (this.isChibi ? 0.048 : 0.018);
-      const bounce = 1 + Math.abs(Math.sin(this.musicElapsed * 5.2)) * (this.isChibi ? 0.018 : 0.008);
+      const wave = Math.sin(this.musicElapsed * 3.1);
+      const beat = Math.abs(wave);
+      const sway = wave * (this.isChibi ? 0.068 : 0.022);
+      const bounce = 1 + beat * (this.isChibi ? 0.024 : 0.01);
       const sy = s * bounce;
       this.spineObj.rotation = sway;
       this.spineObj.scale.set(this.isChibi ? s * this.facing : s, sy);
       this.clampChibiBottomInStage(sy, dt);
+      if (this.isChibi) {
+        this.spineObj.y -= beat * 3.2;
+      }
     } else if (this.spineObj.rotation !== 0) {
       this.spineObj.rotation = 0;
       this.applyTransform();
@@ -383,7 +468,7 @@ window.SpineAdapter = class SpineAdapter {
       this.clampChibiBottomInStage(this.baseScale * this.userScale, dt);
     }
 
-    if (!this.isChibi || this.chibiState === 'drag' || this.focusMode || this.docked) return;
+    if (!this.isChibi || this.chibiState === 'drag' || this.focusMode || this.docked || this.activityPosture === 'sit') return;
     if (this.isOneShotPlaying()) return;
     this.chibiStateTimer -= dt;
 
@@ -407,7 +492,10 @@ window.SpineAdapter = class SpineAdapter {
 
     if (this.chibiStateTimer <= 0) {
       const r = Math.random();
-      if (r < 0.38) {
+      const walkProb = this.moodKey === 'sleepy' ? 0.14 : this.moodKey === 'sparkling' ? 0.36 : 0.35;
+      const sitProb = this.moodKey === 'sleepy' ? 0.80 : this.moodKey === 'sparkling' ? 0.46 : 0.65;
+      const emoteProb = this.moodKey === 'sparkling' ? 0.96 : 0.90;
+      if (r < walkProb) {
         const nextTarget = Math.round((Math.random() * 2 - 1) * 75);
         if (Math.abs(nextTarget - this.roamX) > 16) {
           this.roamTargetX = nextTarget;
@@ -420,7 +508,7 @@ window.SpineAdapter = class SpineAdapter {
         } else {
           this.chibiStateTimer = 3.0;
         }
-      } else if (r < 0.66) {
+      } else if (r < sitProb) {
         const restAnim = this.findAnim(['sit', 'sleep', 'zuo']);
         if (restAnim) {
           this.chibiState = 'sit';
@@ -429,7 +517,7 @@ window.SpineAdapter = class SpineAdapter {
         } else {
           this.chibiStateTimer = 3.5;
         }
-      } else if (r < 0.90) {
+      } else if (r < emoteProb) {
         const emotePool = ['dance', 'victory', 'stand2', 'touch', 'cheer', 'happy']
           .map((k) => this.animations.find((n) => n.toLowerCase().includes(k) && n !== this.defaultIdleAnim))
           .filter(Boolean);
@@ -504,6 +592,25 @@ window.SpineAdapter = class SpineAdapter {
     return {
       x: this.stageWidth / 2 + this.offsetX + (this.isChibi ? this.roamX : 0),
       y: this.stageHeight - bottomPad + this.offsetY,
+    };
+  }
+
+  getBubbleAnchorPoint() {
+    if (!this.spineObj) return null;
+    if (this.isChibi && this.localBounds) {
+      const s = this.baseScale * this.userScale;
+      const stableX = this.stageWidth / 2 + this.offsetX + this.roamX;
+      const footY = this.getChibiBaseY(s) - this.clampLiftY + this.localBounds.y * s + this.localBounds.height * s;
+      const approxHeadY = footY - this.localBounds.height * s * 0.92;
+      const wb = this.spineObj.getBounds();
+      const headY = wb && wb.height > 10 ? Math.max(wb.y, Math.min(approxHeadY, wb.y + wb.height * 0.35)) : approxHeadY;
+      return { x: stableX, y: headY };
+    }
+    const b = this.spineObj.getBounds();
+    if (!b || b.width <= 0 || b.height <= 0) return null;
+    return {
+      x: this.stageWidth / 2 + this.offsetX,
+      y: b.y + Math.min(24, b.height * 0.04),
     };
   }
 

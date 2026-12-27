@@ -26,7 +26,7 @@ window.RendererManager = class RendererManager {
       // 严禁开启 preserveDrawingBuffer: true，否则 Windows ANGLE 禁用 Flip-Model 交换链极易在隐藏/出屏后残留永久黑块
       preserveDrawingBuffer: false,
     });
-    this.app.ticker.maxFPS = 60;
+    this.app.ticker.maxFPS = 0;
     this.app.ticker.minFPS = 10;
     this.app.view.style.width = '100%';
     this.app.view.style.height = '100%';
@@ -42,17 +42,28 @@ window.RendererManager = class RendererManager {
     this.offsetY = 0;
     this.onTick = null;
     this.suspended = false;
+    this.targetFPS = 0;
     this.lastDescriptor = null;
     this.lastOptions = null;
     this.onContextRestored = null;
 
     this.app.view.addEventListener('webglcontextlost', (e) => {
       e.preventDefault();
+      this.log('ERROR', 'WEBGL', 'WebGL 上下文丢失 (webglcontextlost)', {
+        mode: this.mode,
+        width: this.width,
+        height: this.height,
+        scale: this.scale,
+      });
       try {
         this.app.ticker.stop();
       } catch {}
     });
     this.app.view.addEventListener('webglcontextrestored', () => {
+      this.log('WARN', 'WEBGL', 'WebGL 上下文已恢复 (webglcontextrestored)', {
+        mode: this.mode,
+        suspended: this.suspended,
+      });
       if (!this.suspended) {
         try {
           this.app.ticker.start();
@@ -64,6 +75,8 @@ window.RendererManager = class RendererManager {
         this.loadModel(this.lastDescriptor, this.lastOptions || {}).catch(() => {});
       }
     });
+
+    this.logWebGLInitInfo(dpr);
 
     this.app.ticker.add(() => {
       if (this.adapter && typeof this.adapter.update === 'function') {
@@ -85,10 +98,57 @@ window.RendererManager = class RendererManager {
     }
   }
 
+  log(level, tag, message, data = null) {
+    try {
+      window.desktopAzur?.logEvent?.(level, tag, message, data);
+    } catch {}
+  }
+
+  logWebGLInitInfo(resolution) {
+    try {
+      const gl = this.app?.renderer?.gl;
+      let glVendor = '';
+      let glRenderer = '';
+      let maxTextureSize = 0;
+      let webglVersion = '';
+      if (gl) {
+        webglVersion = typeof WebGL2RenderingContext !== 'undefined' && gl instanceof WebGL2RenderingContext ? 'WebGL2' : 'WebGL1';
+        maxTextureSize = gl.getParameter(gl.MAX_TEXTURE_SIZE) || 0;
+        const dbg = gl.getExtension('WEBGL_debug_renderer_info');
+        if (dbg) {
+          glVendor = gl.getParameter(dbg.UNMASKED_VENDOR_WEBGL) || '';
+          glRenderer = gl.getParameter(dbg.UNMASKED_RENDERER_WEBGL) || '';
+        } else {
+          glVendor = gl.getParameter(gl.VENDOR) || '';
+          glRenderer = gl.getParameter(gl.RENDERER) || '';
+        }
+      }
+      this.log('INFO', 'WEBGL', 'PIXI WebGL 渲染器初始化完成', {
+        webglVersion,
+        glVendor,
+        glRenderer,
+        maxTextureSize,
+        devicePixelRatio: window.devicePixelRatio || 1,
+        resolution,
+        stageWidth: this.width,
+        stageHeight: this.height,
+        canvasPixelW: this.app?.view?.width || 0,
+        canvasPixelH: this.app?.view?.height || 0,
+        preserveDrawingBuffer: false,
+        maxFPS: this.app?.ticker?.maxFPS,
+      });
+    } catch (err) {
+      this.log('WARN', 'WEBGL', '采集 WebGL 初始化信息失败', { error: err?.message || String(err) });
+    }
+  }
+
   setSuspended(paused) {
     const next = !!paused;
     if (this.suspended === next) return;
     this.suspended = next;
+    this.log('INFO', 'RENDER', next ? '渲染循环挂起 (ticker.stop)' : '渲染循环恢复 (ticker.start)', {
+      mode: this.mode,
+    });
     try {
       if (next) this.app.ticker.stop();
       else this.app.ticker.start();
@@ -96,9 +156,17 @@ window.RendererManager = class RendererManager {
   }
 
   setTargetFPS(fps) {
-    const safe = Math.max(15, Math.min(120, Number(fps) || 60));
-    if (this.app?.ticker) {
-      this.app.ticker.maxFPS = safe;
+    const n = Number(fps);
+    const allowed = [0, 30, 60, 90, 120];
+    const safe = allowed.includes(n) ? n : 0;
+    this.targetFPS = safe;
+    if (!this.app?.ticker) return;
+    if (safe <= 0) {
+      this.app.ticker.maxFPS = 0;
+    } else {
+      // 绕过 PIXI v7 `const n = t - this._lastFrame | 0; if (n < _minElapsedMS) return;`
+      // 的向下取整掉帧 Bug：给 _minElapsedMS 留 1ms 容差（如 60fps -> 15ms，60Hz/120Hz 均稳锁 60fps）
+      this.app.ticker._minElapsedMS = Math.max(1, Math.floor(1000 / safe) - 1);
     }
   }
 
@@ -117,6 +185,7 @@ window.RendererManager = class RendererManager {
 
   async loadModel(descriptor, options = {}) {
     const token = ++this.loadToken;
+    const t0 = performance.now();
     this.lastDescriptor = descriptor;
     this.lastOptions = options;
     this.clearAdapter();
@@ -129,6 +198,10 @@ window.RendererManager = class RendererManager {
 
     const commitAdapter = (adapter, nextMode) => {
       if (token !== this.loadToken) {
+        this.log('INFO', 'RENDER', '模型加载竞态取消，销毁过期适配器', {
+          nextMode,
+          skinId: descriptor?.id,
+        });
         try {
           adapter.destroy();
         } catch {}
@@ -139,36 +212,58 @@ window.RendererManager = class RendererManager {
       adapter.setScale(this.scale);
       this.app.stage.addChild(adapter.container);
       this.adapter = adapter;
+      const b = this.getBounds();
+      this.log('INFO', 'RENDER', '模型加载成功', {
+        skinId: descriptor?.id,
+        skinType: descriptor?.type,
+        displayMode,
+        mode: nextMode,
+        costMs: Math.round(performance.now() - t0),
+        scale: this.scale,
+        bounds: b ? { x: Math.round(b.x), y: Math.round(b.y), w: Math.round(b.width), h: Math.round(b.height) } : null,
+      });
       return this.getInspector();
     };
 
-    if (displayMode === 'chibi') {
-      if (descriptor.chibiSpineEntryUrl) {
+    try {
+      if (displayMode === 'chibi') {
+        if (descriptor.chibiSpineEntryUrl) {
+          const adapter = new window.SpineAdapter(this.app, this.width, this.height);
+          await adapter.load(descriptor.chibiSpineEntryUrl, { isChibi: true });
+          return commitAdapter(adapter, 'chibi-spine');
+        }
+        if (chibiCandidate) {
+          const adapter = new window.StaticAdapter(this.app, this.width, this.height);
+          await adapter.load([chibiCandidate], { isChibi: true });
+          return commitAdapter(adapter, 'chibi');
+        }
+      }
+
+      const { type } = descriptor;
+
+      if (type === 'live2d') {
+        const adapter = new window.Live2DAdapter(this.app, this.width, this.height);
+        await adapter.load(descriptor.entryUrl);
+        return commitAdapter(adapter, 'live2d');
+      } else if (type === 'spine') {
         const adapter = new window.SpineAdapter(this.app, this.width, this.height);
-        await adapter.load(descriptor.chibiSpineEntryUrl, { isChibi: true });
-        return commitAdapter(adapter, 'chibi-spine');
-      }
-      if (chibiCandidate) {
+        await adapter.load(descriptor.entryUrl);
+        return commitAdapter(adapter, 'spine');
+      } else {
         const adapter = new window.StaticAdapter(this.app, this.width, this.height);
-        await adapter.load([chibiCandidate], { isChibi: true });
-        return commitAdapter(adapter, 'chibi');
+        await adapter.load(descriptor.urls || [], { isChibi: false });
+        return commitAdapter(adapter, type || 'static');
       }
-    }
-
-    const { type } = descriptor;
-
-    if (type === 'live2d') {
-      const adapter = new window.Live2DAdapter(this.app, this.width, this.height);
-      await adapter.load(descriptor.entryUrl);
-      return commitAdapter(adapter, 'live2d');
-    } else if (type === 'spine') {
-      const adapter = new window.SpineAdapter(this.app, this.width, this.height);
-      await adapter.load(descriptor.entryUrl);
-      return commitAdapter(adapter, 'spine');
-    } else {
-      const adapter = new window.StaticAdapter(this.app, this.width, this.height);
-      await adapter.load(descriptor.urls || [], { isChibi: false });
-      return commitAdapter(adapter, type || 'static');
+    } catch (err) {
+      this.log('ERROR', 'RENDER', '模型加载失败', {
+        skinId: descriptor?.id,
+        skinType: descriptor?.type,
+        displayMode,
+        entryUrl: descriptor?.entryUrl || descriptor?.chibiSpineEntryUrl || chibiCandidate || '',
+        costMs: Math.round(performance.now() - t0),
+        error: err?.message || String(err),
+      });
+      throw err;
     }
   }
 
@@ -185,6 +280,12 @@ window.RendererManager = class RendererManager {
     this.height = h;
     this.app.renderer.resize(w, h);
     this.adapter?.setStageSize?.(w, h);
+    this.log('INFO', 'RENDER', '渲染画布尺寸变更', {
+      width: w,
+      height: h,
+      dpr: window.devicePixelRatio || 1,
+      resolution: this.app?.renderer?.resolution,
+    });
   }
 
   addOffset(dx, dy) {
@@ -233,7 +334,7 @@ window.RendererManager = class RendererManager {
   }
 
   onPointerMove(clientX, clientY) {
-    if (this.mode === 'live2d') {
+    if (this.mode === 'live2d' || this.mode === 'chibi-spine' || this.mode === 'chibi') {
       this.adapter?.lookAt?.(clientX, clientY);
     }
   }
@@ -263,6 +364,21 @@ window.RendererManager = class RendererManager {
     return this.adapter?.getAnchorFootPoint?.() || null;
   }
 
+  getBubbleAnchorPoint() {
+    if (typeof this.adapter?.getBubbleAnchorPoint === 'function') {
+      return this.adapter.getBubbleAnchorPoint();
+    }
+    const b = this.getBounds();
+    if (!b || b.width <= 0 || b.height <= 0) return null;
+    return { x: b.x + b.width / 2, y: b.y };
+  }
+
+  isIdle() {
+    if (!this.adapter) return false;
+    if (typeof this.adapter.isIdle === 'function') return !!this.adapter.isIdle();
+    return true;
+  }
+
   getHitZonesOverlay() {
     return this.adapter?.getHitZonesOverlay?.() || [];
   }
@@ -289,6 +405,14 @@ window.RendererManager = class RendererManager {
 
   setPatEnjoy(active) {
     this.adapter?.setPatEnjoy?.(!!active);
+  }
+
+  setMoodState(moodKey) {
+    this.adapter?.setMoodState?.(moodKey);
+  }
+
+  setActivityPosture(posture) {
+    this.adapter?.setActivityPosture?.(posture);
   }
 
   playCelebration() {

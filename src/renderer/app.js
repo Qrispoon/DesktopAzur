@@ -33,11 +33,20 @@ const state = {
   hitRafId: 0,
   cheatSheetFilter: 'active',
   l2dSaveTimer: null,
-  dndMode: false,
   interactionTimestamps: [],
   lastInteractAt: Date.now(),
   lastNightCareAt: 0,
   lastWelcomeBackAt: 0,
+  lastLoginDateKey: (() => {
+    const d = new Date();
+    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+  })(),
+  manualHiddenSinceAt: 0,
+  gameStartedAt: 0,
+  lastGameCheerAt: 0,
+  lastGameReturnAt: 0,
+  lowBatteryWarned: false,
+  lastBatteryWarnAt: 0,
   specialStreak: 0,
   lastSpecialAt: 0,
   idleChatterTimer: null,
@@ -49,14 +58,24 @@ const state = {
   autoDndByFullscreen: false,
   desktopCtx: null,
   lastNightIdeAt: 0,
+  codingStartAt: 0,
+  lastCodingBreakTipAt: 0,
+  browseStartAt: 0,
+  lastBrowseTipAt: 0,
+  lastActivityCat: 'idle',
   musicNoteTimer: null,
   commissionToken: 0,
   commissionTimer: null,
   lastTogglePos: null,
+  lastBubblePos: null,
   isHiddenByUser: false,
   scaleSaveTimer: null,
   lastToggleTickAt: 0,
   contextMenuLeaveTimer: null,
+  voiceCatalogData: null,
+  dormTimerId: null,
+  dormBaseRemainingSec: 0,
+  dormBaseFetchedAt: 0,
 };
 
 const focusState = {
@@ -99,9 +118,18 @@ const els = {
   modeToggleBtn: document.getElementById('mode-toggle-btn'),
   menuToggleHitZones: document.getElementById('menu-toggle-hitzones'),
   menuToggleCheatSheet: document.getElementById('menu-toggle-cheatsheet'),
+  menuToggleVoicePool: document.getElementById('menu-toggle-voicepool'),
   menuToggleBg: document.getElementById('menu-toggle-bg'),
-  menuToggleDnd: document.getElementById('menu-toggle-dnd'),
   menuResetPose: document.getElementById('menu-reset-pose'),
+  menuFeedWrap: document.getElementById('menu-feed-wrap'),
+  menuFeedTrigger: document.getElementById('menu-feed-trigger'),
+  menuFeedSub: document.getElementById('menu-feed-sub'),
+  msAffection: document.getElementById('ms-affection'),
+  msMood: document.getElementById('ms-mood'),
+  mfSupplyVal: document.getElementById('mf-supply-val'),
+  mfSupplyTimer: document.getElementById('mf-supply-timer'),
+  mfSupplyFill: document.getElementById('mf-supply-fill'),
+  mfFoodGrid: document.getElementById('mf-food-grid'),
   menuFocusWrap: document.getElementById('menu-focus-wrap'),
   menuFocusTrigger: document.getElementById('menu-focus-trigger'),
   menuFocusSep: document.getElementById('menu-focus-sep'),
@@ -110,6 +138,15 @@ const els = {
   menuDevToolsWrap: document.getElementById('menu-devtools-wrap'),
   menuDevToolsTrigger: document.getElementById('menu-devtools-trigger'),
   contextMenu: document.getElementById('context-menu'),
+  voicePoolPanel: document.getElementById('voicepool-panel'),
+  voicePoolTitle: document.getElementById('voicepool-title'),
+  voicePoolMeta: document.getElementById('voicepool-meta'),
+  voicePoolBody: document.getElementById('voicepool-body'),
+  voicePoolClose: document.getElementById('voicepool-close'),
+  vpResetDefault: document.getElementById('vp-reset-default'),
+  vpDbgAff20: document.getElementById('vp-dbg-aff20'),
+  vpDbgAff100: document.getElementById('vp-dbg-aff100'),
+  vpDbgCoin1000: document.getElementById('vp-dbg-coin1000'),
   cheatSheetPanel: document.getElementById('cheatsheet-panel'),
   cheatSheetTitle: document.getElementById('cheatsheet-title'),
   cheatSheetMeta: document.getElementById('cheatsheet-meta'),
@@ -129,13 +166,20 @@ const renderer = new window.RendererManager(els.canvasMount);
 window.__debugRenderer = renderer;
 renderer.onTick = () => {
   const now = performance.now();
-  if (now - state.lastToggleTickAt < 80) return;
+  const bubbleVisible = !!(els.bubble && !els.bubble.classList.contains('hidden'));
+  const minInterval = bubbleVisible ? 80 : 160;
+  if (now - state.lastToggleTickAt < minInterval) return;
   state.lastToggleTickAt = now;
   positionModeToggleNearCharacter();
+  if (bubbleVisible) {
+    positionBubbleNearCharacter(true);
+  }
 };
 
 function syncRenderSuspension() {
-  renderer.setSuspended(!!(state.isHiddenByUser || state.autoDndByFullscreen));
+  // 仅当窗口真正隐藏时才暂停 PIXI 渲染循环；
+  // 绝不可在窗口仍可见时仅因全屏勿扰就停帧，否则全屏游戏时角色会冻在屏幕最上层一动不动！
+  renderer.setSuspended(!!state.isHiddenByUser);
 }
 
 function isPointOverInteractiveUI(clientX, clientY) {
@@ -157,7 +201,69 @@ function setMouseIgnore(ignore, force = false) {
 }
 
 function isEffectiveDnd() {
-  return !!(state.dndMode || state.autoDndByFullscreen);
+  return !!state.autoDndByFullscreen;
+}
+
+function formatHms(sec) {
+  const s = Math.max(0, Math.floor(sec));
+  const h = Math.floor(s / 3600);
+  const m = Math.floor((s % 3600) / 60);
+  const r = s % 60;
+  return `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}:${String(r).padStart(2, '0')}`;
+}
+
+function getLiveDormRemainingSec() {
+  if (!state.dormBaseRemainingSec) return 0;
+  const elapsed = Math.floor((Date.now() - state.dormBaseFetchedAt) / 1000);
+  return Math.max(0, state.dormBaseRemainingSec - elapsed);
+}
+
+function renderFeedMenu() {
+  const activeShip = state.appState?.active?.ship;
+  if (els.msAffection) {
+    els.msAffection.textContent = String(Math.floor(Number(activeShip?.affection ?? 50)));
+  }
+  if (els.msMood) {
+    els.msMood.textContent = String(Math.floor(Number(activeShip?.mood ?? 100)));
+  }
+  const game = state.appState?.game;
+  if (!game || !els.mfFoodGrid) return;
+  const supply = Math.round(game.dorm?.supply || 0);
+  const max = game.dorm?.max || 40000;
+  const pct = Math.max(0, Math.min(100, (supply / max) * 100));
+  if (els.mfSupplyVal) {
+    els.mfSupplyVal.textContent = `${supply.toLocaleString()} / ${max.toLocaleString()}`;
+  }
+  if (els.mfSupplyTimer) {
+    els.mfSupplyTimer.textContent = formatHms(getLiveDormRemainingSec());
+  }
+  if (els.mfSupplyFill) {
+    els.mfSupplyFill.style.width = `${pct.toFixed(1)}%`;
+  }
+  const inv = game.foodInventory || {};
+  els.mfFoodGrid.innerHTML = '';
+  for (const food of game.catalog || []) {
+    const qty = Math.max(0, Math.floor(Number(inv[food.id]) || 0));
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = `mf-food-btn rar-${food.rarity} ${qty <= 0 ? 'empty' : ''}`;
+    btn.dataset.feedId = food.id;
+    btn.title = `${food.name} (+${food.supply} 存粮 · ${food.durationText})`;
+    btn.innerHTML = `
+      <img src="../assets/food/${escapeHtml(food.icon)}" alt="${escapeHtml(food.name)}" />
+      <span class="mf-qty-badge">${qty}</span>
+    `;
+    els.mfFoodGrid.appendChild(btn);
+  }
+}
+
+function startDormTimerLoop() {
+  if (state.dormTimerId) return;
+  state.dormTimerId = setInterval(() => {
+    if (els.mfSupplyTimer && !els.contextMenu.classList.contains('hidden')) {
+      els.mfSupplyTimer.textContent = formatHms(getLiveDormRemainingSec());
+    }
+  }, 1000);
 }
 
 function getCharDragRect() {
@@ -236,23 +342,38 @@ function positionModeToggleNearCharacter() {
   els.modeToggleBtn.style.top = `${top}px`;
 }
 
-function positionBubbleNearCharacter() {
+function positionBubbleNearCharacter(throttleSmallMove = false) {
   positionFocusPill();
-  const bounds = renderer.getBounds();
-  const bubbleW = els.bubble.offsetWidth || 340;
-  const bubbleH = els.bubble.offsetHeight || 72;
-  const centerX = bounds ? bounds.x + bounds.width / 2 : window.innerWidth / 2;
-  const left = Math.max(bubbleW / 2 + 12, Math.min(centerX, window.innerWidth - bubbleW / 2 - 12));
+  const anchor = renderer.getBubbleAnchorPoint?.() || null;
+  const bounds = anchor ? null : renderer.getBounds();
+  const bubbleW = els.bubble.offsetWidth || 220;
+  const bubbleH = els.bubble.offsetHeight || 56;
+  const targetX = anchor ? anchor.x : bounds ? bounds.x + bounds.width / 2 : window.innerWidth / 2;
+  const targetY = anchor ? anchor.y : bounds ? bounds.y : 80;
+  const left = Math.round(Math.max(bubbleW / 2 + 12, Math.min(targetX, window.innerWidth - bubbleW / 2 - 12)));
   const focusVisible = els.focusPill && !els.focusPill.classList.contains('hidden');
   const focusTop = focusVisible ? (parseFloat(els.focusPill.style.top) || 12) : 0;
   const baseTop = focusVisible
-    ? focusTop - bubbleH - 10
-    : bounds
-      ? bounds.y - bubbleH - 14
-      : 14;
-  const top = Math.max(10, Math.min(baseTop, window.innerHeight - bubbleH - 20));
-  els.bubble.style.left = `${Math.round(left)}px`;
-  els.bubble.style.top = `${Math.round(top)}px`;
+    ? focusTop - bubbleH - 12
+    : targetY - bubbleH - 14;
+  const top = Math.round(Math.max(10, Math.min(baseTop, window.innerHeight - bubbleH - 20)));
+  const bubbleLeftEdge = left - bubbleW / 2;
+  const rawArrowPx = targetX - bubbleLeftEdge;
+  const clampedArrowPx = Math.round(Math.max(16, Math.min(bubbleW - 16, rawArrowPx)));
+
+  if (
+    throttleSmallMove &&
+    state.lastBubblePos &&
+    Math.abs(state.lastBubblePos.left - left) < 2 &&
+    Math.abs(state.lastBubblePos.top - top) < 2 &&
+    Math.abs(state.lastBubblePos.arrow - clampedArrowPx) < 2
+  ) {
+    return;
+  }
+  state.lastBubblePos = { left, top, arrow: clampedArrowPx };
+  els.bubble.style.left = `${left}px`;
+  els.bubble.style.top = `${top}px`;
+  els.bubble.style.setProperty('--arrow-x', `${clampedArrowPx}px`);
   positionModeToggleNearCharacter();
 }
 
@@ -497,7 +618,7 @@ function scheduleCommissionHideAfter(token, delayMs = 12000) {
   }
 }
 
-function showCommissionBanner({ mainTitle, subTitle, quote, actions = [], autoHideMs = 14000 }) {
+function showCommissionBanner({ mainTitle, subTitle, quote, actions = [], reward = null, autoHideMs = 14000 }) {
   if (!els.commissionBanner) return 0;
   clearTimeout(state.bubbleTimer);
   els.bubble.classList.add('hidden');
@@ -513,6 +634,27 @@ function showCommissionBanner({ mainTitle, subTitle, quote, actions = [], autoHi
   els.cbShipName.textContent = shipName;
   els.cbShipName.classList.toggle('oath-name', isOathed);
   els.cbQuote.textContent = quote || '任务圆满完成！';
+
+  let rewardRow = els.commissionBanner.querySelector('.cb-reward-row');
+  if (reward && (reward.coins > 0 || (reward.foods && reward.foods.length))) {
+    if (!rewardRow) {
+      rewardRow = document.createElement('div');
+      rewardRow.className = 'cb-reward-row';
+      els.cbQuote.insertAdjacentElement('afterend', rewardRow);
+    }
+    const chips = [];
+    if (reward.coins > 0) {
+      chips.push(`<span class="cb-reward-chip"><img src="../assets/food/coin.png" alt="物资" />+${reward.coins}</span>`);
+    }
+    for (const f of reward.foods || []) {
+      chips.push(`<span class="cb-reward-chip">${f.icon ? `<img src="../assets/food/${escapeHtml(f.icon)}" alt="${escapeHtml(f.name)}" />` : ''}${escapeHtml(f.name)} ×${f.qty}</span>`);
+    }
+    rewardRow.innerHTML = chips.join('');
+    rewardRow.classList.remove('hidden');
+  } else if (rewardRow) {
+    rewardRow.classList.add('hidden');
+    rewardRow.innerHTML = '';
+  }
 
   els.cbActions.innerHTML = '';
   for (const act of actions) {
@@ -549,7 +691,8 @@ async function onFocusComplete() {
 
   const active = state.appState?.active;
   const isFocus = finishedPhase === 'focus';
-  const zone = isFocus ? 'focus_complete' : 'break_end';
+  const focusMinutes = focusState.lastMinutes || 30;
+  const zone = isFocus ? (focusMinutes >= 45 ? 'focus_complete_mvp' : 'focus_complete') : 'break_end';
   const defaultQuote = isFocus
     ? '辛苦啦，委托圆满完成！快起来活动一下吧！'
     : '休息时间到啦，准备好继续出发了吗？';
@@ -562,6 +705,16 @@ async function onFocusComplete() {
         { label: `🍅 开始 ${focusState.lastMinutes || 30} 分钟专注`, primary: true, onClick: () => startFocus(focusState.lastMinutes || 30) },
       ];
 
+  let focusReward = null;
+  if (isFocus && active?.ship) {
+    try {
+      focusReward = await window.desktopAzur.gameCompleteFocus?.({
+        shipId: active.ship.id,
+        minutes: focusState.lastMinutes || 30,
+      });
+    } catch {}
+  }
+
   const token = showCommissionBanner({
     mainTitle: isFocus ? '委托完成！' : '休整完毕！',
     subTitle: isFocus
@@ -569,6 +722,7 @@ async function onFocusComplete() {
       : 'BREAK COMPLETE · 准备出击',
     quote: defaultQuote,
     actions,
+    reward: focusReward,
     autoHideMs: 0,
   });
 
@@ -585,7 +739,7 @@ async function onFocusComplete() {
       skinId: active.skin.id,
       skinName: active.skin.name,
       voiceSkinId: active.skin.voiceSkinId || '',
-      isOath: !!(active.ship?.oath || state.appState?.window?.oathRing),
+      isOath: !!active.ship?.oath,
       zone,
     });
     if (state.commissionToken !== token) return;
@@ -632,20 +786,23 @@ function recordInteractionPulse() {
   }
 }
 
-function scheduleIdleChatter() {
+function scheduleIdleChatter(customDelayMs = 0) {
   clearTimeout(state.idleChatterTimer);
-  const delay = (4 + Math.random() * 2) * 60 * 1000;
+  const delay = customDelayMs > 0 ? customDelayMs : (4 + Math.random() * 2) * 60 * 1000;
   state.idleChatterTimer = setTimeout(() => {
-    scheduleIdleChatter();
     if (
       isEffectiveDnd() ||
       focusState.active ||
       !state.appState?.active?.skin ||
       !els.chatPanel.classList.contains('hidden') ||
-      (renderer.mode === 'live2d' && renderer.adapter?.isActionPlaying?.())
+      state.dragging ||
+      !renderer.isIdle()
     ) {
+      // 非待机状态下不抢动作，顺延 12 秒重试
+      scheduleIdleChatter(12000);
       return;
     }
+    scheduleIdleChatter();
     if (checkLateNightIdeEasterEgg(state.desktopCtx)) {
       return;
     }
@@ -654,18 +811,15 @@ function scheduleIdleChatter() {
     const isNight = hour >= 23 || hour < 5;
     if (isNight && Date.now() - state.lastNightCareAt > 45 * 60 * 1000) {
       state.lastNightCareAt = Date.now();
-      triggerZoneInteraction('night', { skipParticles: true, skipMotion: true, silentFallback: true });
+      showBubble('已经很晚啦，早点休息好不好？', 5200);
       return;
     }
     const nowMs = Date.now();
     const recentCount = state.interactionTimestamps.filter((t) => nowMs - t < 20 * 60 * 1000).length;
-    const idleMs = nowMs - state.lastInteractAt;
-    if (idleMs > 18 * 60 * 1000 && Math.random() < 0.45) {
-      triggerZoneInteraction('idle_low', { skipParticles: true, skipMotion: true, silentFallback: true });
-    } else if (recentCount >= 6 && Math.random() < 0.45) {
-      triggerZoneInteraction('idle_high', { skipParticles: true, skipMotion: true, silentFallback: true });
+    if (recentCount >= 6 && Math.random() < 0.45) {
+      triggerZoneInteraction('idle_high', { skipParticles: true, skipMotion: true, silentFallback: true, requireIdle: true });
     } else {
-      triggerZoneInteraction('idle', { skipParticles: true, skipMotion: true, silentFallback: true });
+      triggerZoneInteraction('idle', { skipParticles: true, skipMotion: true, silentFallback: true, requireIdle: true });
     }
   }, delay);
 }
@@ -859,6 +1013,7 @@ function toggleCheatSheet(forceShow) {
     typeof forceShow === 'boolean' ? forceShow : els.cheatSheetPanel.classList.contains('hidden');
   if (show) {
     els.chatPanel.classList.add('hidden');
+    els.voicePoolPanel?.classList.add('hidden');
     els.cheatSheetPanel.classList.remove('hidden');
     setMouseIgnore(false, true);
     renderCheatSheet();
@@ -866,6 +1021,65 @@ function toggleCheatSheet(forceShow) {
     els.cheatSheetPanel.classList.add('hidden');
     els.menuToggleCheatSheet.textContent = '📖 彩蛋秘籍';
   }
+}
+
+async function openVoicePoolPanel(forceShow) {
+  if (!els.voicePoolPanel) return;
+  const show =
+    typeof forceShow === 'boolean' ? forceShow : els.voicePoolPanel.classList.contains('hidden');
+  if (!show) {
+    els.voicePoolPanel.classList.add('hidden');
+    return;
+  }
+  els.chatPanel.classList.add('hidden');
+  els.cheatSheetPanel?.classList.add('hidden');
+  els.voicePoolPanel.classList.remove('hidden');
+  setMouseIgnore(false, true);
+  await loadAndRenderVoicePool();
+}
+
+async function loadAndRenderVoicePool() {
+  if (!els.voicePoolBody) return;
+  const active = state.appState?.active;
+  if (!active?.ship || !active?.skin) {
+    els.voicePoolMeta.textContent = '无当前秘书舰';
+    els.voicePoolBody.innerHTML = '<div class="cs-empty">请先在船坞选择秘书舰。</div>';
+    return;
+  }
+  els.voicePoolTitle.textContent = `🎙️ 随机语音列表 · ${active.ship.name}`;
+  els.voicePoolMeta.textContent = '加载中...';
+  const res = await window.desktopAzur.getVoiceCatalog?.({
+    shipId: active.ship.id,
+    skinId: active.skin.id,
+    voiceSkinId: active.skin.voiceSkinId || '',
+    isOath: !!active.ship?.oath,
+  });
+  state.voiceCatalogData = res;
+  if (!res?.ok || !Array.isArray(res.items) || !res.items.length) {
+    els.voicePoolMeta.textContent = '暂无语音数据';
+    els.voicePoolBody.innerHTML = '<div class="cs-empty">当前皮肤未索引到可用台词。</div>';
+    return;
+  }
+  const enabledCount = res.items.filter((it) => it.enabled).length;
+  els.voicePoolMeta.textContent = `${res.hasCustom ? '自定义' : '默认'} · 已选 ${enabledCount}/${res.items.length}`;
+  els.voicePoolBody.innerHTML = res.items
+    .map((it) => {
+      const srcTag = it.source === 'inherited' ? '<span class="vp-tag inh">继承原皮</span>' : it.source === 'builtin' ? '<span class="vp-tag">内置</span>' : '';
+      const exTag = it.isEx ? '<span class="vp-tag ex">EX</span>' : '';
+      return `<div class="vp-row">
+        <input type="checkbox" data-vp-key="${escapeHtml(it.key)}" ${it.enabled ? 'checked' : ''} />
+        <div class="vp-main">
+          <div class="vp-head">
+            <span class="vp-label">${escapeHtml(it.label)}</span>
+            <span class="vp-key">${escapeHtml(it.key)}</span>
+            ${srcTag}${exTag}
+          </div>
+          <div class="vp-text">${escapeHtml(it.text)}</div>
+        </div>
+        <button type="button" class="vp-play-btn" data-vp-preview="${escapeHtml(it.key)}">试听</button>
+      </div>`;
+    })
+    .join('');
 }
 
 function resetCurrentL2dPose() {
@@ -933,10 +1147,18 @@ async function syncState(nextState, isFirstLoad = false) {
   state.appState = nextState;
   state.scale = nextState?.window?.scale || 1;
   state.showHitZones = !!nextState?.window?.showHitZones;
-  state.dndMode = !!nextState?.window?.dndMode;
-  if (els.menuToggleDnd) {
-    els.menuToggleDnd.textContent = state.dndMode ? '🔔 关闭勿扰' : '🔕 勿扰模式';
+  renderer.setTargetFPS(nextState?.window?.targetFPS ?? 0);
+  const bubbleTheme = nextState?.window?.bubbleTheme === 'dark' ? 'dark' : 'light';
+  document.body.classList.toggle('bubble-theme-dark', bubbleTheme === 'dark');
+  document.body.classList.toggle('bubble-theme-light', bubbleTheme === 'light');
+  if (nextState?.game?.dorm) {
+    state.dormBaseRemainingSec = Number(nextState.game.dorm.remainingSec) || 0;
+    state.dormBaseFetchedAt = Date.now();
   }
+  renderFeedMenu();
+  startDormTimerLoop();
+  const activeMoodKey = nextState?.active?.ship?.moodTier?.key || 'happy';
+  renderer.setMoodState?.(activeMoodKey);
   syncHitZoneTimer();
   state.voiceVolume =
     typeof nextState?.window?.voiceVolume === 'number'
@@ -1000,7 +1222,7 @@ async function syncState(nextState, isFirstLoad = false) {
       state.ignoreMouse = null;
 
       if (displayMode === 'full' && active.skin.type === 'live2d') {
-        renderer.adapter.setOathRing?.(!!(active.ship?.oath || nextState?.window?.oathRing));
+        renderer.adapter.setOathRing?.(!!active.ship?.oath);
         renderer.adapter.onStateChange = () => {
           if (state.showHitZones) renderHitZoneOverlay();
           renderCheatSheet();
@@ -1031,7 +1253,12 @@ async function syncState(nextState, isFirstLoad = false) {
       }
 
       if (isFirstLoad || skinChanged) {
-        triggerZoneInteraction(isFirstLoad ? 'login' : 'switch', true);
+        if (active.ship?.introduced === false) {
+          triggerZoneInteraction('profile', true);
+          window.desktopAzur.markShipIntroduced?.(active.ship.id).catch(() => {});
+        } else {
+          triggerZoneInteraction(isFirstLoad ? 'login' : 'switch', true);
+        }
       } else {
         showBubble(
           displayMode === 'chibi'
@@ -1060,7 +1287,7 @@ async function syncState(nextState, isFirstLoad = false) {
       showBubble(`加载失败：${err?.message || err}`, 6500);
     }
   } else if (renderer.mode === 'live2d') {
-    renderer.adapter?.setOathRing?.(!!(active.ship?.oath || nextState?.window?.oathRing));
+    renderer.adapter?.setOathRing?.(!!active.ship?.oath);
     renderCheatSheet();
   }
 }
@@ -1090,6 +1317,12 @@ async function triggerZoneInteraction(zone, skipParticlesOrOpts = false) {
   const isUserTap = ['head', 'pat', 'special', 'body', 'drag'].includes(zone);
   if (isUserTap) {
     recordInteractionPulse();
+    if (checkCrossDayLogin()) {
+      effectiveZone = 'login';
+    }
+    if (zone === 'head' || zone === 'pat' || zone === 'body') {
+      window.desktopAzur.gameInteract?.({ shipId: active.ship.id, zone }).catch(() => {});
+    }
     if (zone === 'special') {
       const now = Date.now();
       state.specialStreak = now - state.lastSpecialAt < 5000 ? state.specialStreak + 1 : 1;
@@ -1098,6 +1331,10 @@ async function triggerZoneInteraction(zone, skipParticlesOrOpts = false) {
     if (focusState.active && focusState.phase === 'focus' && (zone === 'body' || zone === 'drag')) {
       effectiveZone = 'focus_poke';
     }
+  }
+
+  if (opts.requireIdle && !renderer.isIdle()) {
+    return;
   }
 
   let playedMotion = '';
@@ -1121,11 +1358,15 @@ async function triggerZoneInteraction(zone, skipParticlesOrOpts = false) {
       skinId: active.skin.id,
       skinName: active.skin.name,
       voiceSkinId: active.skin.voiceSkinId || '',
-      isOath: !!(active.ship?.oath || state.appState?.window?.oathRing),
+      isOath: !!active.ship?.oath,
       preferredKey,
       zone: effectiveZone,
     });
     if (reqId !== state.voiceReqId) return;
+    // 异步语音返回后二次校验待机态：防止下载耗时期间角色已经切去走路/播动作
+    if (opts.requireIdle && !renderer.isIdle()) {
+      return;
+    }
     let text = res?.text || '';
     if (opts.textSuffix && text) {
       text = `${text}${opts.textSuffix}`;
@@ -1175,10 +1416,12 @@ function syncWindowFocusable() {
 
 function closePanels() {
   els.contextMenu.classList.add('hidden');
+  els.menuFeedWrap?.classList.remove('open');
   els.menuDevToolsWrap?.classList.remove('open');
   els.menuFocusWrap?.classList.remove('open');
   els.chatPanel.classList.add('hidden');
   els.cheatSheetPanel?.classList.add('hidden');
+  els.voicePoolPanel?.classList.add('hidden');
   els.focusCustomPanel?.classList.add('hidden');
   if (els.menuToggleCheatSheet) els.menuToggleCheatSheet.textContent = '📖 彩蛋秘籍';
   syncWindowFocusable();
@@ -1457,7 +1700,9 @@ window.addEventListener('contextmenu', (e) => {
   if (!hitChar && !hitToggle) return;
   e.preventDefault();
   setMouseIgnore(false, true);
+  renderFeedMenu();
   const menu = els.contextMenu;
+  els.menuFeedWrap?.classList.remove('open', 'flip-left', 'flip-up');
   els.menuDevToolsWrap?.classList.remove('open', 'flip-left', 'flip-up');
   els.menuFocusWrap?.classList.remove('open', 'flip-left', 'flip-up');
   menu.classList.remove('hidden');
@@ -1467,22 +1712,25 @@ window.addEventListener('contextmenu', (e) => {
   const top = Math.max(10, Math.min(e.clientY, maxTop));
   menu.style.left = `${left}px`;
   menu.style.top = `${top}px`;
-  if (left + menu.offsetWidth + 165 > window.innerWidth) {
+  if (left + menu.offsetWidth + 220 > window.innerWidth) {
+    els.menuFeedWrap?.classList.add('flip-left');
     els.menuDevToolsWrap?.classList.add('flip-left');
     els.menuFocusWrap?.classList.add('flip-left');
   }
-  if (top + menu.offsetHeight + 130 > window.innerHeight) {
+  if (top + menu.offsetHeight + 170 > window.innerHeight) {
+    els.menuFeedWrap?.classList.add('flip-up');
     els.menuDevToolsWrap?.classList.add('flip-up');
     els.menuFocusWrap?.classList.add('flip-up');
   }
 });
 
 let subMenuHideTimer = null;
-function bindSubMenu(wrap, trigger, otherWrap) {
+function bindSubMenu(wrap, trigger, otherWraps = []) {
   if (!wrap) return;
+  const closeOthers = () => otherWraps.forEach((w) => w?.classList.remove('open'));
   wrap.addEventListener('mouseenter', () => {
     clearTimeout(subMenuHideTimer);
-    otherWrap?.classList.remove('open');
+    closeOthers();
     wrap.classList.add('open');
   });
   wrap.addEventListener('mouseleave', () => {
@@ -1496,12 +1744,13 @@ function bindSubMenu(wrap, trigger, otherWrap) {
     e.preventDefault();
     e.stopPropagation();
     clearTimeout(subMenuHideTimer);
-    otherWrap?.classList.remove('open');
+    closeOthers();
     wrap.classList.toggle('open');
   });
 }
-bindSubMenu(els.menuDevToolsWrap, els.menuDevToolsTrigger, els.menuFocusWrap);
-bindSubMenu(els.menuFocusWrap, els.menuFocusTrigger, els.menuDevToolsWrap);
+bindSubMenu(els.menuFeedWrap, els.menuFeedTrigger, [els.menuDevToolsWrap, els.menuFocusWrap]);
+bindSubMenu(els.menuDevToolsWrap, els.menuDevToolsTrigger, [els.menuFeedWrap, els.menuFocusWrap]);
+bindSubMenu(els.menuFocusWrap, els.menuFocusTrigger, [els.menuFeedWrap, els.menuDevToolsWrap]);
 
 // 防止 focusable:false 透明窗右键菜单展开后，用户移到窗外切别的应用导致菜单卡死锁穿透
 els.contextMenu.addEventListener('mouseenter', () => {
@@ -1512,6 +1761,7 @@ els.contextMenu.addEventListener('mouseleave', () => {
   state.contextMenuLeaveTimer = setTimeout(() => {
     if (!els.contextMenu.classList.contains('hidden')) {
       els.contextMenu.classList.add('hidden');
+      els.menuFeedWrap?.classList.remove('open');
       els.menuDevToolsWrap?.classList.remove('open');
       els.menuFocusWrap?.classList.remove('open');
       setMouseIgnore(true, true);
@@ -1526,9 +1776,30 @@ window.addEventListener('mousedown', (e) => {
   if (!els.contextMenu.classList.contains('hidden') && !els.contextMenu.contains(e.target)) {
     clearTimeout(subMenuHideTimer);
     els.contextMenu.classList.add('hidden');
+    els.menuFeedWrap?.classList.remove('open');
     els.menuDevToolsWrap?.classList.remove('open');
     els.menuFocusWrap?.classList.remove('open');
     updateHitAndHover(e.clientX, e.clientY);
+  }
+});
+
+// 右键菜单 → 投喂图标直接点击投喂（不关闭右键菜单，方便连点）
+els.mfFoodGrid?.addEventListener('mousedown', async (e) => {
+  if (e.button !== 0) return;
+  const btn = e.target.closest('button[data-feed-id]');
+  if (!btn) return;
+  e.preventDefault();
+  e.stopPropagation();
+  const foodId = btn.dataset.feedId;
+  const activeShipId = state.appState?.active?.ship?.id || '';
+  const res = await window.desktopAzur.gameFeedFood?.({ shipId: activeShipId, foodId });
+  if (res?.ok) {
+    spawnParticles('✨', 4);
+    showBubble(`吃到了${res.food.name}，后宅存粮 +${res.food.supply.toLocaleString()}~`, 3200);
+  } else if (res?.reason === 'full') {
+    showBubble('存粮已满，等消化一会儿再喂嘛。', 2800);
+  } else if (res?.reason === 'empty') {
+    showBubble(res.error || '库存不足啦。', 2400);
   }
 });
 
@@ -1542,6 +1813,7 @@ els.contextMenu.addEventListener('mousedown', async (e) => {
   const action = btn.dataset.action;
   clearTimeout(subMenuHideTimer);
   els.contextMenu.classList.add('hidden');
+  els.menuFeedWrap?.classList.remove('open');
   els.menuDevToolsWrap?.classList.remove('open');
   els.menuFocusWrap?.classList.remove('open');
 
@@ -1567,13 +1839,12 @@ els.contextMenu.addEventListener('mousedown', async (e) => {
     togglePauseFocus();
   } else if (action === 'focus-stop') {
     stopFocus(true);
-  } else if (action === 'toggle-dnd') {
-    const nextDnd = await window.desktopAzur.toggleDnd();
-    showBubble(nextDnd ? '已开启勿扰模式，我会安安静静陪着你~' : '勿扰模式已关闭，欢迎随时找我聊天！', 2600);
   } else if (action === 'toggle-hitzones') {
     await window.desktopAzur.toggleHitZones();
   } else if (action === 'toggle-cheatsheet') {
     toggleCheatSheet();
+  } else if (action === 'toggle-voicepool') {
+    openVoicePoolPanel();
   } else if (action === 'toggle-bg') {
     const res = renderer.adapter?.toggleAutoHideBackground?.();
     if (res?.matched) {
@@ -1631,6 +1902,68 @@ els.chatClose.addEventListener('click', () => {
   syncWindowFocusable();
 });
 els.cheatSheetClose?.addEventListener('click', () => toggleCheatSheet(false));
+els.voicePoolClose?.addEventListener('click', () => openVoicePoolPanel(false));
+els.vpResetDefault?.addEventListener('click', async () => {
+  const key = state.voiceCatalogData?.skinPoolKey;
+  if (!key) return;
+  await window.desktopAzur.saveVoicePool?.({ skinPoolKey: key, enabledKeys: null });
+  await loadAndRenderVoicePool();
+  showBubble('已恢复默认随机语音池', 2000);
+});
+els.voicePoolBody?.addEventListener('change', async (e) => {
+  const cb = e.target.closest('input[data-vp-key]');
+  if (!cb || !state.voiceCatalogData?.skinPoolKey) return;
+  const checked = [...els.voicePoolBody.querySelectorAll('input[data-vp-key]:checked')].map(
+    (el) => el.dataset.vpKey
+  );
+  await window.desktopAzur.saveVoicePool?.({
+    skinPoolKey: state.voiceCatalogData.skinPoolKey,
+    enabledKeys: checked,
+  });
+  els.voicePoolMeta.textContent = `自定义 · 已选 ${checked.length}/${state.voiceCatalogData.items.length}`;
+});
+els.voicePoolBody?.addEventListener('click', async (e) => {
+  const btn = e.target.closest('button[data-vp-preview]');
+  if (!btn) return;
+  const voiceKey = btn.dataset.vpPreview;
+  const active = state.appState?.active;
+  if (!active?.ship || !active?.skin) return;
+  const res = await window.desktopAzur.previewVoice?.({
+    shipId: active.ship.id,
+    skinId: active.skin.id,
+    voiceSkinId: active.skin.voiceSkinId || '',
+    voiceKey,
+    isOath: !!active.ship?.oath,
+  });
+  if (res?.text) {
+    const token = showBubble(res.text, 0);
+    if (res.audioUrl) {
+      const ok = playVoiceUrl(res.audioUrl, (reason) => {
+        scheduleBubbleHideAfter(token, reason !== 'error' ? 1200 : estimateReadMs(res.text));
+      });
+      if (!ok) scheduleBubbleHideAfter(token, estimateReadMs(res.text));
+    } else {
+      scheduleBubbleHideAfter(token, estimateReadMs(res.text));
+    }
+  }
+});
+els.vpDbgAff20?.addEventListener('click', async () => {
+  const id = state.appState?.active?.ship?.id;
+  if (!id) return;
+  const res = await window.desktopAzur.gameDebugAdjust?.({ shipId: id, patch: { addAffection: 20 } });
+  showBubble(`[调试] 亲密度 -> ${res?.affection}`, 2000);
+});
+els.vpDbgAff100?.addEventListener('click', async () => {
+  const id = state.appState?.active?.ship?.id;
+  if (!id) return;
+  const res = await window.desktopAzur.gameDebugAdjust?.({ shipId: id, patch: { setAffection: 100 } });
+  showBubble(`[调试] 亲密度已设为 ${res?.affection}`, 2000);
+});
+els.vpDbgCoin1000?.addEventListener('click', async () => {
+  const id = state.appState?.active?.ship?.id;
+  const res = await window.desktopAzur.gameDebugAdjust?.({ shipId: id, patch: { addCoins: 1000 } });
+  showBubble(`[调试] 物资 -> ${res?.coins}`, 2000);
+});
 els.csToggleHitZones?.addEventListener('click', () => window.desktopAzur.toggleHitZones());
 els.csResetPose?.addEventListener('click', () => resetCurrentL2dPose());
 els.cheatSheetPanel?.querySelectorAll('[data-cs-filter]').forEach((btn) => {
@@ -1687,6 +2020,7 @@ function formatIdeName(proc, title) {
 
 function checkLateNightIdeEasterEgg(ctx) {
   if (!ctx?.isIde) return false;
+  if (state.appState?.window?.activityAware === false) return false;
   const hour = new Date().getHours();
   if (hour < 23 && hour >= 5) return false;
   if (isEffectiveDnd() || focusState.active || state.dragging) return false;
@@ -1698,19 +2032,92 @@ function checkLateNightIdeEasterEgg(ctx) {
   const ideLabel = formatIdeName(ctx.fgProc, ctx.fgTitle);
   const hh = String(hour).padStart(2, '0');
   const mm = String(new Date().getMinutes()).padStart(2, '0');
-  triggerZoneInteraction('night_ide', {
-    skipParticles: true,
-    skipMotion: true,
-    textSuffix: `（都 ${hh}:${mm} 了还在盯 ${ideLabel} 写代码呀，快去睡觉啦~）`,
-  });
+  // 严格静音纯文字气泡，不再硬拼不匹配的战斗受损原声
+  showBubble(`都 ${hh}:${mm} 了还在盯 ${ideLabel} 写代码呀，快去睡觉啦~`, 5800);
   return true;
+}
+
+function getTodayDateKey() {
+  const d = new Date();
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+}
+
+function checkCrossDayLogin() {
+  const today = getTodayDateKey();
+  if (state.lastLoginDateKey && state.lastLoginDateKey !== today) {
+    state.lastLoginDateKey = today;
+    return true;
+  }
+  state.lastLoginDateKey = today;
+  return false;
+}
+
+function handleActivityReaction(ctx) {
+  const enabled = state.appState?.window?.activityAware !== false;
+  const cat = enabled ? (ctx?.activity || 'idle') : 'idle';
+  const prevCat = state.lastActivityCat;
+  state.lastActivityCat = cat;
+
+  // 写代码或看视频时 Q版安静坐下陪班
+  renderer.setActivityPosture?.(cat === 'coding' || cat === 'video' ? 'sit' : 'normal');
+
+  const now = Date.now();
+  if (!enabled || focusState.active || state.dragging) return;
+  if (!state.appState?.active?.skin || !els.chatPanel.classList.contains('hidden')) return;
+
+  // 进入游戏：助威喊话（允许在全屏切入瞬间播放，冷却 10 分钟）
+  if (prevCat !== 'game' && cat === 'game') {
+    state.gameStartedAt = now;
+    if (now - state.lastGameCheerAt >= 10 * 60 * 1000) {
+      state.lastGameCheerAt = now;
+      triggerZoneInteraction('battle_cheer', { skipParticles: true, skipMotion: true });
+    }
+    return;
+  }
+
+  // 退出游戏回到桌面：延迟 1.2s 在 mvp 与 home 间 50/50 轮换（游玩 >= 30s，冷却 3 分钟）
+  if (prevCat === 'game' && cat !== 'game') {
+    const playedMs = state.gameStartedAt ? now - state.gameStartedAt : 0;
+    state.gameStartedAt = 0;
+    if (playedMs >= 30 * 1000 && now - state.lastGameReturnAt >= 3 * 60 * 1000) {
+      state.lastGameReturnAt = now;
+      setTimeout(() => {
+        if (isEffectiveDnd() || focusState.active || state.dragging) return;
+        const zone = Math.random() < 0.5 ? 'mvp' : 'home';
+        triggerZoneInteraction(zone, { skipParticles: true, skipMotion: true, requireIdle: true });
+      }, 1200);
+    }
+    return;
+  }
+
+  if (isEffectiveDnd()) return;
+
+  if (cat === 'coding') {
+    if (!state.codingStartAt || prevCat !== 'coding') state.codingStartAt = now;
+    if (now - state.codingStartAt > 90 * 60 * 1000 && now - state.lastCodingBreakTipAt > 60 * 60 * 1000) {
+      state.lastCodingBreakTipAt = now;
+      showBubble('连着写好久代码啦，起身活动一下肩膀喝口水吧。', 5500);
+    }
+  } else {
+    state.codingStartAt = 0;
+  }
+
+  if (cat === 'browse') {
+    if (!state.browseStartAt || prevCat !== 'browse') state.browseStartAt = now;
+    if (now - state.browseStartAt > 25 * 60 * 1000 && now - state.lastBrowseTipAt > 45 * 60 * 1000) {
+      state.lastBrowseTipAt = now;
+      showBubble('逛了好一会儿啦，是不是在偷偷摸鱼呀？', 4800);
+    }
+  } else {
+    state.browseStartAt = 0;
+  }
 }
 
 function syncMusicNotesLoop() {
   clearTimeout(state.musicNoteTimer);
   state.musicNoteTimer = null;
   if (!state.mediaPlaying) return;
-  const nextDelay = 3600 + Math.random() * 2000;
+  const nextDelay = 2800 + Math.random() * 1400;
   state.musicNoteTimer = setTimeout(() => {
     if (
       state.mediaPlaying &&
@@ -1756,12 +2163,23 @@ window.desktopAzur.onWelcomeBack?.(() => {
   if (isEffectiveDnd() || focusState.active) return;
   if (Date.now() - state.lastWelcomeBackAt < 10000) return;
   state.lastWelcomeBackAt = Date.now();
-  triggerZoneInteraction('home', { skipParticles: true, skipMotion: true });
+  const zone = checkCrossDayLogin() ? 'login' : 'home';
+  triggerZoneInteraction(zone, { skipParticles: true, skipMotion: true, requireIdle: true });
+});
+window.desktopAzur.onVoiceEvent?.((payload) => {
+  if (!payload?.zone) return;
+  if (isEffectiveDnd() || state.isHiddenByUser) return;
+  if (focusState.active && payload.zone !== 'hp_warning') return;
+  triggerZoneInteraction(payload.zone, {
+    skipParticles: true,
+    skipMotion: true,
+    requireIdle: payload.zone === 'mail' || payload.zone === 'hp_warning',
+  });
 });
 window.desktopAzur.onDesktopContext?.((ctx) => {
   if (!ctx) return;
   state.desktopCtx = ctx;
-  state.autoDndByFullscreen = !!ctx.isFullscreenGame;
+  state.autoDndByFullscreen = !!ctx.sameDisplayFullscreen;
   syncRenderSuspension();
   const nextMedia = !!ctx.mediaPlaying;
   if (state.mediaPlaying !== nextMedia) {
@@ -1769,13 +2187,31 @@ window.desktopAzur.onDesktopContext?.((ctx) => {
     renderer.setMusicMode(nextMedia);
     syncMusicNotesLoop();
   }
+  handleActivityReaction(ctx);
   checkLateNightIdeEasterEgg(ctx);
 });
 window.desktopAzur.onVisibilityChange?.((info) => {
-  state.isHiddenByUser = info?.visible === false;
+  const nextHidden = info?.visible === false;
+  state.isHiddenByUser = nextHidden;
   syncRenderSuspension();
-  if (!state.isHiddenByUser) {
+  if (nextHidden && info?.reason === 'manual-hide') {
+    state.manualHiddenSinceAt = Date.now();
+  } else if (!nextHidden) {
     state.ignoreMouse = null;
+    if (
+      state.manualHiddenSinceAt > 0 &&
+      Date.now() - state.manualHiddenSinceAt >= 2 * 60 * 60 * 1000
+    ) {
+      state.manualHiddenSinceAt = 0;
+      state.lastLoginDateKey = getTodayDateKey();
+      setTimeout(() => {
+        if (!isEffectiveDnd() && !focusState.active) {
+          triggerZoneInteraction('login', { skipParticles: true, skipMotion: true });
+        }
+      }, 450);
+    } else if (info?.reason === 'manual-show') {
+      state.manualHiddenSinceAt = 0;
+    }
   }
 });
 window.desktopAzur.onSnapPreview?.((info) => {
@@ -1809,7 +2245,57 @@ window.desktopAzur.onDockState?.((info) => {
   }
 });
 
+window.addEventListener('error', (e) => {
+  window.desktopAzur?.logEvent?.('ERROR', 'RENDER', '渲染进程未捕获错误', {
+    message: e?.message || String(e),
+    source: e?.filename || '',
+    line: e?.lineno || 0,
+    col: e?.colno || 0,
+  });
+});
+window.addEventListener('unhandledrejection', (e) => {
+  const r = e?.reason;
+  window.desktopAzur?.logEvent?.('ERROR', 'RENDER', '渲染进程未处理 Promise 拒绝', {
+    message: r?.message || String(r),
+    stack: r?.stack || '',
+  });
+});
+
 scheduleIdleChatter();
+
+if (typeof navigator?.getBattery === 'function') {
+  navigator
+    .getBattery()
+    .then((bat) => {
+      const checkBattery = () => {
+        if (bat.charging || bat.level > 0.25) {
+          state.lowBatteryWarned = false;
+          return;
+        }
+        if (
+          !bat.charging &&
+          bat.level > 0 &&
+          bat.level <= 0.2 &&
+          !state.lowBatteryWarned &&
+          Date.now() - state.lastBatteryWarnAt >= 30 * 60 * 1000
+        ) {
+          state.lowBatteryWarned = true;
+          state.lastBatteryWarnAt = Date.now();
+          if (!isEffectiveDnd() && !state.isHiddenByUser && !focusState.active) {
+            triggerZoneInteraction('hp_warning', {
+              skipParticles: true,
+              skipMotion: true,
+              requireIdle: true,
+            });
+          }
+        }
+      };
+      bat.addEventListener('levelchange', checkBattery);
+      bat.addEventListener('chargingchange', checkBattery);
+      checkBattery();
+    })
+    .catch(() => {});
+}
 
 (async () => {
   const initial = await window.desktopAzur.getState();

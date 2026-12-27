@@ -17,7 +17,8 @@
       <nav class="nav">
         <button class="nav-btn active" data-tab="dock">⚓ 船坞</button>
         <button class="nav-btn" data-tab="secretary">🌟 秘书舰</button>
-        <button class="nav-btn" data-tab="supply">🛍️ 换装商城</button>
+        <button class="nav-btn" data-tab="tasks">📋 任务 <span id="nav-tasks-badge" class="nav-badge hidden">0</span></button>
+        <button class="nav-btn" data-tab="supply">🛍️ 商店</button>
         <button class="nav-btn" data-tab="settings">⚙️ 设置</button>
       </nav>
       <div class="sidebar-footer">
@@ -165,74 +166,134 @@
         </div>
       </section>
 
-      <!-- 3. 换装商城（仿游戏船坞 + l2d.su 多维筛选） -->
-      <section class="tab-view" id="tab-supply">
+      <!-- 3. 任务（每日 + 每周，不含长期里程碑） -->
+      <section class="tab-view" id="tab-tasks">
         <header class="view-header az-header">
           <div class="az-title-group">
-            <h1>🛍️ 换装商城</h1>
-            <span class="az-count" id="supply-count">待检索</span>
+            <h1>📋 任务</h1>
+            <span class="az-count" id="tasks-claimable-badge">0 可领</span>
           </div>
           <div class="header-actions">
-            <span id="supply-status" class="supply-inline-status">本地索引秒开</span>
-            <button id="btn-supply-refresh" class="btn-secondary">🔄 更新索引</button>
+            <button id="btn-claim-all-tasks" class="btn-primary">一键领取</button>
           </div>
         </header>
 
-        <div class="az-filter-panel">
-          <div class="az-filter-row">
-            <div class="az-filter-bar" id="supply-type-bar">
-              <button class="filter-chip active" data-type="all">全部</button>
-              <button class="filter-chip" data-type="live2d">Live2D</button>
-              <button class="filter-chip" data-type="spine">Spine</button>
-              <button class="filter-chip" data-type="static">原画</button>
-            </div>
-            <input id="supply-query" class="input-search" type="text" placeholder="搜索舰娘名 / 皮肤名（如：天狼星、大凤、柴郡）..." />
-            <button id="btn-supply-search" class="btn-primary">🔍 搜索</button>
+        <div class="tasks-scroll">
+          <div class="tasks-section">
+            <h3 class="tasks-section-title">每日任务 <span class="tasks-reset-hint" id="tasks-daily-date"></span></h3>
+            <div id="tasks-daily-list" class="tasks-list"></div>
           </div>
-          <div class="az-filter-row">
-            <select id="supply-faction" class="filter-select">
-              <option value="all">阵营：全部</option>
-              <option value="白鹰">白鹰</option>
-              <option value="皇家">皇家</option>
-              <option value="重樱">重樱</option>
-              <option value="铁血">铁血</option>
-              <option value="东煌">东煌</option>
-              <option value="撒丁">撒丁</option>
-              <option value="北方联合">北方联合</option>
-              <option value="自由鸢尾">自由鸢尾</option>
-              <option value="维希教廷">维希教廷</option>
-              <option value="META">META</option>
-              <option value="其他">其他</option>
-            </select>
-            <select id="supply-shiptype" class="filter-select">
-              <option value="all">舰种：全部</option>
-              <option value="驱逐">驱逐 (DD)</option>
-              <option value="轻巡">轻巡 (CL)</option>
-              <option value="重巡">重巡 (CA)</option>
-              <option value="战列">战列 (BB)</option>
-              <option value="航母">航母 (CV)</option>
-              <option value="潜艇">潜艇 (SS)</option>
-              <option value="其他">其他</option>
-            </select>
-            <select id="supply-rarity" class="filter-select">
-              <option value="all">稀有度：全部</option>
-              <option value="UR">海上传奇 (UR)</option>
-              <option value="SSR">超稀有 (SSR)</option>
-              <option value="SR">精锐 (SR)</option>
-              <option value="R">稀有 (R)</option>
-              <option value="N">普通 (N)</option>
-            </select>
-            <select id="supply-sort" class="filter-select">
-              <option value="rarity">排序：稀有度</option>
-              <option value="type">排序：形态优先</option>
-              <option value="name">排序：名称</option>
-            </select>
-            <button id="supply-reset-filter" class="btn-secondary">重置</button>
+          <div class="tasks-section">
+            <h3 class="tasks-section-title">每周任务 <span class="tasks-reset-hint" id="tasks-weekly-key"></span></h3>
+            <div id="tasks-weekly-list" class="tasks-list"></div>
           </div>
         </div>
+      </section>
 
-        <div id="supply-results" class="supply-grid"></div>
-        <div id="supply-pagination" class="pagination-bar hidden"></div>
+      <!-- 4. 商店（内含「补给商店」与「换装商城」） -->
+      <section class="tab-view" id="tab-supply">
+        <header class="view-header az-header">
+          <div class="az-title-group">
+            <h1>🛍️ 商店</h1>
+            <div class="shop-subtabs" id="shop-subtabs">
+              <button type="button" class="filter-chip active" data-shop-tab="dorm">补给商店</button>
+              <button type="button" class="filter-chip" data-shop-tab="skins">换装商城</button>
+            </div>
+            <span class="az-count hidden" id="supply-count">待检索</span>
+          </div>
+          <div class="header-actions">
+            <div class="shop-coin-pill" title="当前物资">
+              <img src="../assets/food/coin.png" alt="物资" />
+              <span id="shop-coins-val">0</span>
+            </div>
+            <div id="skin-shop-header-actions" class="header-actions hidden">
+              <span id="supply-status" class="supply-inline-status">本地索引秒开</span>
+              <button id="btn-supply-refresh" class="btn-secondary">🔄 更新索引</button>
+            </div>
+          </div>
+        </header>
+
+        <!-- 子视图 1：补给商店（极简原版后宅风） -->
+        <div id="shop-pane-dorm" class="shop-pane">
+          <div class="dorm-supply-card">
+            <div class="dorm-supply-top">
+              <div class="dorm-supply-title-group">
+                <span class="dorm-label">后宅存粮</span>
+                <span class="dorm-num" id="dorm-supply-num">0 / 40,000</span>
+              </div>
+              <div class="dorm-timer-group">
+                <span class="dorm-timer-label">预计消化</span>
+                <span class="dorm-timer-val" id="dorm-supply-timer">00:00:00</span>
+              </div>
+            </div>
+            <div class="dorm-track"><div class="dorm-fill" id="dorm-supply-fill"></div></div>
+            <div class="dorm-meta-row">
+              <span class="dorm-rate">消耗速度：2,400 / 小时（40 / 分钟）</span>
+              <div id="dorm-buffs-wrap" class="dorm-buffs-wrap"></div>
+            </div>
+          </div>
+
+          <div id="dorm-food-grid" class="dorm-food-grid"></div>
+        </div>
+
+        <!-- 子视图 2：换装商城 -->
+        <div id="shop-pane-skins" class="shop-pane hidden">
+          <div class="az-filter-panel">
+            <div class="az-filter-row">
+              <div class="az-filter-bar" id="supply-type-bar">
+                <button class="filter-chip active" data-type="all">全部</button>
+                <button class="filter-chip" data-type="live2d">Live2D</button>
+                <button class="filter-chip" data-type="spine">Spine</button>
+                <button class="filter-chip" data-type="static">原画</button>
+              </div>
+              <input id="supply-query" class="input-search" type="text" placeholder="搜索舰娘名 / 皮肤名（如：天狼星、大凤、柴郡）..." />
+              <button id="btn-supply-search" class="btn-primary">🔍 搜索</button>
+            </div>
+            <div class="az-filter-row">
+              <select id="supply-faction" class="filter-select">
+                <option value="all">阵营：全部</option>
+                <option value="白鹰">白鹰</option>
+                <option value="皇家">皇家</option>
+                <option value="重樱">重樱</option>
+                <option value="铁血">铁血</option>
+                <option value="东煌">东煌</option>
+                <option value="撒丁">撒丁</option>
+                <option value="北方联合">北方联合</option>
+                <option value="自由鸢尾">自由鸢尾</option>
+                <option value="维希教廷">维希教廷</option>
+                <option value="META">META</option>
+                <option value="其他">其他</option>
+              </select>
+              <select id="supply-shiptype" class="filter-select">
+                <option value="all">舰种：全部</option>
+                <option value="驱逐">驱逐 (DD)</option>
+                <option value="轻巡">轻巡 (CL)</option>
+                <option value="重巡">重巡 (CA)</option>
+                <option value="战列">战列 (BB)</option>
+                <option value="航母">航母 (CV)</option>
+                <option value="潜艇">潜艇 (SS)</option>
+                <option value="其他">其他</option>
+              </select>
+              <select id="supply-rarity" class="filter-select">
+                <option value="all">稀有度：全部</option>
+                <option value="UR">海上传奇 (UR)</option>
+                <option value="SSR">超稀有 (SSR)</option>
+                <option value="SR">精锐 (SR)</option>
+                <option value="R">稀有 (R)</option>
+                <option value="N">普通 (N)</option>
+              </select>
+              <select id="supply-sort" class="filter-select">
+                <option value="rarity">排序：稀有度</option>
+                <option value="type">排序：形态优先</option>
+                <option value="name">排序：名称</option>
+              </select>
+              <button id="supply-reset-filter" class="btn-secondary">重置</button>
+            </div>
+          </div>
+
+          <div id="supply-results" class="supply-grid"></div>
+          <div id="supply-pagination" class="pagination-bar hidden"></div>
+        </div>
       </section>
 
       <!-- 4. 设置 -->
@@ -289,10 +350,6 @@
               <span>显示可触摸区域与互动提示</span>
             </label>
             <label class="checkbox-row">
-              <input id="win-oathring" type="checkbox" />
-              <span>💍 誓约模式（显示婚戒 Paramring）</span>
-            </label>
-            <label class="checkbox-row">
               <input id="win-ontop" type="checkbox" />
               <span>窗口置顶</span>
             </label>
@@ -304,8 +361,38 @@
               <input id="win-open-at-login" type="checkbox" />
               <span>🚀 开机自动启动</span>
             </label>
-            <div class="form-actions" style="margin-top: 14px;">
+            <label class="checkbox-row">
+              <input id="win-autohide-fs" type="checkbox" />
+              <span>🖥️ 全屏应用时自动隐藏（仅同屏生效）</span>
+            </label>
+            <label class="checkbox-row">
+              <input id="win-activity-aware" type="checkbox" />
+              <span>👀 桌面活动感知（写代码/看视频姿态联动）</span>
+            </label>
+            <label class="checkbox-row">
+              <input id="win-mail-notify" type="checkbox" />
+              <span>📬 邮件/聊天未读提醒（感知新消息数轻声播报）</span>
+            </label>
+            <label class="field" style="margin-top: 8px;">
+              <span>动画刷新率</span>
+              <select id="win-target-fps" class="filter-select">
+                <option value="0">自动（跟随屏幕，推荐）</option>
+                <option value="30">30 FPS（省电）</option>
+                <option value="60">60 FPS（标准流畅）</option>
+                <option value="90">90 FPS（丝滑）</option>
+                <option value="120">120 FPS（高刷）</option>
+              </select>
+            </label>
+            <label class="field" style="margin-top: 8px;">
+              <span>对话框外观</span>
+              <select id="win-bubble-theme" class="filter-select">
+                <option value="light">浅色柔雾（默认）</option>
+                <option value="dark">中性石墨</option>
+              </select>
+            </label>
+            <div class="form-actions" style="margin-top: 14px; display: flex; gap: 8px; flex-wrap: wrap;">
               <button id="btn-save-settings" class="btn-primary">💾 保存</button>
+              <button id="btn-open-logs" type="button" class="btn-secondary">📄 打开日志目录</button>
             </div>
           </div>
         </div>

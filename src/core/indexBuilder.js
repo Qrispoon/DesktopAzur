@@ -23,6 +23,8 @@ const CORE_VOICE_KEYS = [
   'propose',
   'mission',
   'mission_complete',
+  'battle',
+  'win_mvp',
   'mvp',
   'expedition',
   'mail',
@@ -43,6 +45,8 @@ const CORE_VOICE_KEYS = [
   'feeling5_ex',
   'mission_ex',
   'mission_complete_ex',
+  'battle_ex',
+  'win_mvp_ex',
   'mvp_ex',
   'expedition_ex',
   'mail_ex',
@@ -527,7 +531,7 @@ function buildVoicesIndexData({ cnWords, cnWordsExtra, cnNameCode, cnSkinTemplat
       'propose',
       'mission',
       'mission_complete',
-      'mvp',
+      'battle',
       'expedition',
       'mail',
       'lose',
@@ -538,6 +542,8 @@ function buildVoicesIndexData({ cnWords, cnWordsExtra, cnNameCode, cnSkinTemplat
       const v = resolveNameCodes(raw[k] || '', cnNameCode).trim();
       if (v) zh[k] = v;
     }
+    const mvpZh = resolveNameCodes(raw.win_mvp || raw.mvp || '', cnNameCode).trim();
+    if (mvpZh) zh.mvp = mvpZh;
     if (raw.main && typeof raw.main === 'string') {
       raw.main
         .split('|')
@@ -566,7 +572,7 @@ function buildVoicesIndexData({ cnWords, cnWordsExtra, cnNameCode, cnSkinTemplat
       'feeling5',
       'mission',
       'mission_complete',
-      'mvp',
+      'battle',
       'expedition',
       'mail',
       'lose',
@@ -577,6 +583,11 @@ function buildVoicesIndexData({ cnWords, cnWordsExtra, cnNameCode, cnSkinTemplat
       const text = resolveNameCodes(extractExtraFieldText(raw[k]), cnNameCode).trim();
       if (text) entry.zh[`${k}_ex`] = text;
     }
+    const mvpExZh = resolveNameCodes(
+      extractExtraFieldText(raw.win_mvp) || extractExtraFieldText(raw.mvp),
+      cnNameCode
+    ).trim();
+    if (mvpExZh) entry.zh.mvp_ex = mvpExZh;
     const rawMain = extractExtraFieldText(raw.main_extra) || extractExtraFieldText(raw.main);
     if (rawMain) {
       rawMain
@@ -599,9 +610,10 @@ function buildVoicesIndexData({ cnWords, cnWordsExtra, cnNameCode, cnSkinTemplat
     const en = {};
     const hasZh = !!skins[String(id)]?.zh;
     for (const k of CORE_VOICE_KEYS) {
+      const targetKey = k === 'win_mvp' ? 'mvp' : k === 'win_mvp_ex' ? 'mvp_ex' : k;
       const link = vl?.[k]?.link || lk?.[k] || '';
-      if (link) links[k] = link;
-      if (!hasZh && vl?.[k]?.line) en[k] = String(vl[k].line).trim();
+      if (link && !links[targetKey]) links[targetKey] = link;
+      if (!hasZh && vl?.[k]?.line && !en[targetKey]) en[targetKey] = String(vl[k].line).trim();
     }
     // 国际服 voiceline/voicelink 的 EX 主界面语音命名为 main4_ex~main9_ex，按顺序映射为 main1_ex~main4_ex
     const mainExKeys = [...new Set([...Object.keys(vl), ...Object.keys(lk)])]

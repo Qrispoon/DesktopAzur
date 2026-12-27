@@ -22,11 +22,11 @@ contextBridge.exposeInMainWorld('desktopAzur', {
   saveScale: (scale) => ipcRenderer.invoke('window:save-scale', scale),
   setDisplayMode: (mode) => ipcRenderer.invoke('window:set-display-mode', mode),
   toggleHitZones: () => ipcRenderer.invoke('window:toggle-hit-zones'),
-  toggleDnd: () => ipcRenderer.invoke('window:toggle-dnd'),
   openHub: (tab) => ipcRenderer.invoke('hub:open', tab),
   onRemind: (cb) => subscribe('pet:remind', cb),
   onOathVoice: (cb) => subscribe('pet:oath-voice', cb),
   onWelcomeBack: (cb) => subscribe('pet:welcome-back', cb),
+  onVoiceEvent: (cb) => subscribe('pet:voice-event', cb),
   onResetInteraction: (cb) => subscribe('window:reset-interaction', cb),
   onDesktopContext: (cb) => subscribe('pet:desktop-context', cb),
   onDockState: (cb) => subscribe('pet:dock-state', cb),
@@ -35,7 +35,19 @@ contextBridge.exposeInMainWorld('desktopAzur', {
 
   // 语音、互动规则与封面
   getInteractionVoice: (payload) => ipcRenderer.invoke('voice:get-interaction', payload),
+  getVoiceCatalog: (payload) => ipcRenderer.invoke('voice:get-catalog', payload),
+  saveVoicePool: (payload) => ipcRenderer.invoke('voice:save-pool', payload),
+  previewVoice: (payload) => ipcRenderer.invoke('voice:preview', payload),
   getL2dRules: (voiceSkinId) => ipcRenderer.invoke('l2d:get-rules', voiceSkinId),
+
+  // 轻游戏养成（亲密 / 心情 / 后宅存粮 / 补给商店 / 日周任务）
+  gameInteract: (payload) => ipcRenderer.invoke('game:interact', payload),
+  gameBuyFood: (payload) => ipcRenderer.invoke('game:buy-food', payload),
+  gameFeedFood: (payload) => ipcRenderer.invoke('game:feed-food', payload),
+  gameClaimTask: (payload) => ipcRenderer.invoke('game:claim-task', payload),
+  gameClaimAllTasks: () => ipcRenderer.invoke('game:claim-all-tasks'),
+  gameCompleteFocus: (payload) => ipcRenderer.invoke('game:complete-focus', payload),
+  gameDebugAdjust: (payload) => ipcRenderer.invoke('game:debug-adjust', payload),
   saveL2dState: (key, l2dState) => ipcRenderer.invoke('l2d:save-state', { key, l2dState }),
   resetL2dState: (key) => ipcRenderer.invoke('l2d:reset-state', key),
   saveSkinPreview: (payload) => ipcRenderer.invoke('dock:save-skin-preview', payload),
@@ -48,6 +60,7 @@ contextBridge.exposeInMainWorld('desktopAzur', {
   activateSkin: (payload) => ipcRenderer.invoke('dock:activate-skin', payload),
   deleteSkin: (payload) => ipcRenderer.invoke('dock:delete-skin', payload),
   toggleShipOath: (payload) => ipcRenderer.invoke('dock:toggle-oath', payload),
+  markShipIntroduced: (shipId) => ipcRenderer.invoke('dock:mark-introduced', { shipId }),
   setPreferredSkin: (payload) => ipcRenderer.invoke('dock:set-preferred-skin', payload),
   importLocalFolder: (shipName) => ipcRenderer.invoke('dock:import-local', shipName),
   nextSecretary: () => ipcRenderer.invoke('secretary:next'),
@@ -69,6 +82,10 @@ contextBridge.exposeInMainWorld('desktopAzur', {
   // 设置与 AI
   saveSettings: (patch) => ipcRenderer.invoke('settings:save', patch),
   chatWithAI: (payload) => ipcRenderer.invoke('ai:chat', payload),
+
+  // 诊断日志
+  logEvent: (level, tag, message, data) => ipcRenderer.send('log:write', { level, tag, message, data }),
+  openLogsDir: () => ipcRenderer.invoke('log:open-dir'),
 
   // 港区中心标签切换
   onHubSwitchTab: (cb) => subscribe('hub:switch-tab', cb),

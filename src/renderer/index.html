@@ -6,14 +6,12 @@
   <title>DesktopAzur</title>
   <link rel="stylesheet" href="./style.css" />
 </head>
-<body>
+<body class="bubble-theme-light">
   <div id="stage">
-    <!-- 动态跟随人物头顶的悬浮台词 / 提醒气泡 -->
+    <!-- 动态跟随人物头顶的极简对话气泡 -->
     <div id="bubble" class="ui-interactive hidden">
       <div class="bubble-header">
-        <span class="bubble-badge">
-          🌸 <span id="bubble-ship-name">长门</span>
-        </span>
+        <span id="bubble-ship-name">长门</span>
       </div>
       <div id="bubble-text"></div>
       <div id="bubble-actions" class="hidden"></div>
@@ -78,6 +76,26 @@
 
     <!-- 右键菜单 -->
     <div id="context-menu" class="ui-interactive hidden">
+      <div class="menu-status-bar" id="menu-status-bar">
+        <span class="ms-item" title="亲密度"><span class="ms-icon ms-heart">♥</span><span id="ms-affection">50</span></span>
+        <span class="ms-sep"></span>
+        <span class="ms-item" title="心情值"><span class="ms-icon ms-mood">☺</span><span id="ms-mood">100</span></span>
+      </div>
+      <div class="menu-sub-wrap" id="menu-feed-wrap">
+        <button type="button" class="menu-sub-trigger" id="menu-feed-trigger">
+          <span>🍱 投喂</span>
+          <span class="menu-arrow">▸</span>
+        </button>
+        <div class="menu-submenu menu-feed-sub ui-interactive" id="menu-feed-sub">
+          <div class="mf-supply-head">
+            <span class="mf-supply-val" id="mf-supply-val">0 / 40,000</span>
+            <span class="mf-supply-timer" id="mf-supply-timer">00:00:00</span>
+          </div>
+          <div class="mf-supply-track"><div class="mf-supply-fill" id="mf-supply-fill"></div></div>
+          <div class="mf-food-grid" id="mf-food-grid"></div>
+        </div>
+      </div>
+      <div class="menu-divider"></div>
       <button data-action="open-hub">⚓ 船坞</button>
       <button data-action="next-secretary">🔄 切换秘书舰</button>
       <div class="menu-sub-wrap" id="menu-focus-wrap">
@@ -95,7 +113,6 @@
           <button data-action="focus-stop" id="menu-focus-stop" class="hidden">⏹ 提前结束</button>
         </div>
       </div>
-      <button data-action="toggle-dnd" id="menu-toggle-dnd">🔕 勿扰模式</button>
       <button data-action="toggle-bg" id="menu-toggle-bg" class="hidden">✨ 隐藏背景</button>
       <button data-action="reset-all">🔄 重置</button>
       <div class="menu-sub-wrap" id="menu-devtools-wrap">
@@ -106,10 +123,32 @@
         <div class="menu-submenu ui-interactive" id="menu-devtools-sub">
           <button data-action="toggle-hitzones" id="menu-toggle-hitzones">🎯 显示触摸区</button>
           <button data-action="toggle-cheatsheet" id="menu-toggle-cheatsheet">📖 彩蛋秘籍</button>
+          <button data-action="toggle-voicepool" id="menu-toggle-voicepool">🎙️ 随机语音列表</button>
         </div>
       </div>
       <div class="menu-divider"></div>
       <button data-action="hide">🙈 隐藏</button>
+    </div>
+
+    <!-- 随机语音列表浮窗（开发者工具 → 随机语音列表） -->
+    <div id="voicepool-panel" class="ui-interactive hidden">
+      <div class="panel-header">
+        <span id="voicepool-title">🎙️ 随机语音列表</span>
+        <button class="icon-btn" id="voicepool-close">✕</button>
+      </div>
+      <div class="vp-toolbar">
+        <span id="voicepool-meta" class="cs-meta">加载中...</span>
+        <div class="vp-toolbar-actions">
+          <button type="button" class="chip-btn" id="vp-reset-default">恢复默认</button>
+        </div>
+      </div>
+      <div id="voicepool-body" class="vp-body"></div>
+      <div class="vp-footer">
+        <span class="vp-debug-label">调试：</span>
+        <button type="button" class="chip-btn" id="vp-dbg-aff20">亲密+20</button>
+        <button type="button" class="chip-btn" id="vp-dbg-aff100">亲密100</button>
+        <button type="button" class="chip-btn" id="vp-dbg-coin1000">物资+1000</button>
+      </div>
     </div>
 
     <!-- 彩蛋秘籍浮窗（开发者工具 → 彩蛋秘籍） -->

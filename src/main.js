@@ -9,14 +9,17 @@ const {
   dialog,
   screen,
   powerMonitor,
+  shell,
 } = require('electron');
 const path = require('path');
 const fs = require('fs');
 const { createDockStore } = require('./core/dockStore');
 const { SupplyService } = require('./core/supplyService');
 const { VoiceService } = require('./core/voiceService');
+const gameService = require('./core/gameService');
 const { DesktopSensor } = require('./core/desktopSensor');
 const { startLocalAssetServer } = require('./core/assetServer');
+const { createLogger } = require('./core/logger');
 const { attachSelfCheck } = require('./selfCheck');
 const {
   PET_BASE_W,
@@ -29,12 +32,16 @@ const {
   fetchBufferWithTimeout,
 } = require('./core/sharedUtils');
 
+let logger = null;
+
 // 全局未捕获异常兜底，防止偶发 I/O 或管道异常直接炸崩桌宠
 process.on('uncaughtException', (err) => {
   console.error('[DesktopAzur] uncaughtException:', err?.stack || err);
+  logger?.error('MAIN', 'uncaughtException', err);
 });
 process.on('unhandledRejection', (reason) => {
   console.error('[DesktopAzur] unhandledRejection:', reason?.stack || reason);
+  logger?.error('MAIN', 'unhandledRejection', reason instanceof Error ? reason : { reason: String(reason) });
 });
 
 // 单实例锁：防止重复双击开出多个桌宠并发写 dock.json
@@ -53,8 +60,21 @@ let store = null;
 let voiceService = null;
 let supplyService = null;
 let rotationTimer = null;
+let gameTickTimer = null;
+let afkCheckTimer = null;
+let wasLongAfk = false;
+let lastHpWarningAt = 0;
+let lastMailVoiceAt = 0;
+let unreadBaselineReady = false;
+const lastUnreadCounts = new Map();
 let isWindowLocked = false;
+let isPetHiddenByUser = false;
+let isPetHiddenByFullscreen = false;
 let isPetHidden = false;
+let mediaFalseStreak = 0;
+let lastSmoothedMedia = false;
+let lastMediaSource = '';
+let latestActivityContext = { category: 'idle', proc: '', title: '' };
 let desktopSensor = null;
 let lastSensorDpiAware = true;
 const ALGWIKI_CHAR_BASE = 'https://algwiki.moe/assets/char';
@@ -140,6 +160,7 @@ let dragTimer = null;
 let dragStartCursor = null;
 let dragStartBounds = null;
 let dragCharRect = null;
+let lastKnownCharRect = null;
 let movedSaveTimer = null;
 let dockedTarget = null;
 let dropFallTimer = null;
@@ -147,7 +168,44 @@ let lastSnapPreviewKey = '';
 let lastDesktopCtxKey = '';
 let latestDipWindows = [];
 
-const IDE_PROC_RE = /^(code|code - insiders|cursor|windsurf|antigravity|idea64|idea|pycharm64|pycharm|webstorm64|webstorm|goland64|goland|clion64|clion|rider64|rider|devenv|sublime_text|zed|eclipse|androidstudio64|studio64|fleet)$/i;
+const IDE_PROC_RE = /^(code|code - insiders|cursor|windsurf|antigravity|idea64|idea|pycharm64|pycharm|webstorm64|webstorm|goland64|goland|clion64|clion|rider64|rider|devenv|sublime_text|zed|eclipse|androidstudio64|studio64|fleet|windowsterminal|powershell|pwsh|cmd|wt)$/i;
+const VIDEO_PROC_RE = /^(potplayermini64|potplayermini|mpv|vlc|mpc-hc64|mpc-hc|bilibili|qqtv|iqiyi|youku|netflix|emby|jellyfin)$/i;
+const VIDEO_TITLE_RE = /(bilibili|哔哩哔哩|youtube|netflix|twitch|爱奇艺|腾讯视频|优酷|芒果tv|斗鱼|虎牙|番剧)/i;
+const OFFICE_PROC_RE = /^(winword|excel|powerpnt|wps|wpp|et|obsidian|notion|typora|logseq|acrobat|acroread|foxitpdfreader|sumatrapdf|onenote)$/i;
+const BROWSE_TITLE_RE = /(贴吧|微博|知乎|小红书|豆瓣|nga|v2ex|reddit|twitter|x\.com|tieba|weibo|zhihu)/i;
+const GAME_PROC_RE = /^(genshinimpact|yuanshen|starrail|zenlesszonezero|azurlane|arknights|bluearchive|wutheringwaves|cs2|dota2|leagueclient|valorant|overwatch|eldenring|cyberpunk2077|steam|epicgameslauncher)$/i;
+const MUSIC_PLAYER_PROC_RE = /^(cloudmusic|neteasemusic|qqmusic|kugou|kwmusic|kuwo|qishuimusic|sodamusic|douyinmusic|spotify|applemusic|itunes|foobar2000|musicbee|aimp|winamp|yesplaymusic|lx-music-desktop|lxmusic|musicfree|splayer|hyplayer|cider|tidal|deezer|youtubemusic|youtube music|pear-desktop|dopamine|clementine|strawberry|audacious|feishin|music\.ui|microsoft\.media\.player)$/i;
+const MAIL_CHAT_PROC_RE = /^(outlook|olk|thunderbird|foxmail|mailmaster|weixin|wechat|qq|tim|dingtalk|feishu|lark|slack|discord|telegram|ms-teams|teams)$/i;
+const MAIL_WEB_TITLE_RE = /(gmail|qq邮箱|网易邮箱|outlook|163邮箱)/i;
+const UNREAD_COUNT_RE = /(?:^\s*|\s)[(\[（【](\d{1,3})\+?条?[)\]）】]|(\d{1,3})\s*条?未读/;
+
+function detectUnreadIncrease(windows) {
+  const seenKeys = new Set();
+  let increased = false;
+  for (const w of windows || []) {
+    const proc = String(w.proc || '').trim();
+    const title = String(w.title || '').trim();
+    if (!title) continue;
+    if (!MAIL_CHAT_PROC_RE.test(proc) && !MAIL_WEB_TITLE_RE.test(title)) continue;
+    const key = `${proc.toLowerCase()}:${w.hwnd}`;
+    seenKeys.add(key);
+    const m = title.match(UNREAD_COUNT_RE);
+    const count = m ? Math.max(0, Number(m[1] || m[2]) || 0) : 0;
+    const prev = lastUnreadCounts.get(key) || 0;
+    if (unreadBaselineReady && count > prev) {
+      increased = true;
+    }
+    lastUnreadCounts.set(key, count);
+  }
+  for (const k of [...lastUnreadCounts.keys()]) {
+    if (!seenKeys.has(k)) lastUnreadCounts.delete(k);
+  }
+  if (!unreadBaselineReady) {
+    unreadBaselineReady = true;
+    return false;
+  }
+  return increased;
+}
 
 function isIdeApp(proc, title) {
   const p = String(proc || '').trim();
@@ -156,6 +214,34 @@ function isIdeApp(proc, title) {
     return /(visual studio code|cursor|windsurf|antigravity)/i.test(String(title || ''));
   }
   return false;
+}
+
+function classifyDesktopActivity(fgProc, fgTitle, isFullscreenGame) {
+  const p = String(fgProc || '').trim();
+  const t = String(fgTitle || '').trim();
+  if (!p && !t) return 'idle';
+  if (isIdeApp(p, t)) return 'coding';
+  if (VIDEO_PROC_RE.test(p) || VIDEO_TITLE_RE.test(t)) return 'video';
+  if (isFullscreenGame || GAME_PROC_RE.test(p)) return 'game';
+  if (OFFICE_PROC_RE.test(p)) return 'office';
+  if (BROWSE_TITLE_RE.test(t)) return 'browse';
+  return 'idle';
+}
+
+function isFullscreenOnPetDisplay(fgDip) {
+  if (!fgDip || !fgDip.isFullscreen || !petWindow || petWindow.isDestroyed()) return false;
+  try {
+    const petDisp = screen.getDisplayMatching(petWindow.getBounds());
+    const fgDisp = screen.getDisplayMatching({
+      x: fgDip.x,
+      y: fgDip.y,
+      width: fgDip.width,
+      height: fgDip.height,
+    });
+    return petDisp.id === fgDisp.id;
+  } catch {
+    return true;
+  }
 }
 
 function toDipRect(phys, dpiAware = lastSensorDpiAware) {
@@ -189,7 +275,7 @@ function isOwnDesktopAzurWindow(win) {
   return false;
 }
 
-function normalizeCharRect(charRect, winBounds) {
+function normalizeCharRect(charRect, winBounds, displayMode = '') {
   const w = winBounds?.width || PET_BASE_W;
   const h = winBounds?.height || PET_BASE_H;
   if (
@@ -201,11 +287,20 @@ function normalizeCharRect(charRect, winBounds) {
   ) {
     return charRect;
   }
+  const mode = displayMode || store?.load()?.window?.displayMode || 'chibi';
+  if (mode === 'full') {
+    return {
+      x: Math.round(w * 0.12),
+      y: Math.round(h * 0.08),
+      width: Math.round(w * 0.76),
+      height: Math.round(h * 0.88),
+    };
+  }
   return {
     x: Math.round(w * 0.36),
-    y: Math.round(h * 0.68),
+    y: Math.round(h * 0.66),
     width: Math.round(w * 0.28),
-    height: Math.round(h * 0.25),
+    height: Math.round(h * 0.26),
   };
 }
 
@@ -301,51 +396,77 @@ function getAllDisplaysUnionWorkArea() {
 }
 
 /**
- * 全边界安全约束：防止透明隐形框被拖出显示器边界（根治 Viz 屏外裁剪导致的黑块与顶栏异常）
- * 同时确保不压住当前显示器的任务栏。
+ * 全边界安全约束（按角色实体包围盒 charRect 而非透明外框）：
+ * 允许透明留白伸出屏幕边缘以实现全屏自由拖动与窗口顶边吸附，
+ * 同时确保角色实体留在多屏联合工作区内且不压住任务栏。
  */
-function clampPetBoundsToDisplays(bounds) {
+function clampPetBoundsToDisplays(bounds, rawCharRect = null) {
   if (!bounds) return bounds;
   const w = Math.max(1, Math.round(bounds.width));
   const h = Math.max(1, Math.round(bounds.height));
+  const cr = normalizeCharRect(rawCharRect || dragCharRect || lastKnownCharRect, { width: w, height: h });
   const union = getAllDisplaysUnionWorkArea();
+  const displays = screen.getAllDisplays() || [];
 
-  let targetWork = null;
+  const charCenterX = bounds.x + cr.x + cr.width / 2;
+  const charCenterY = bounds.y + cr.y + cr.height / 2;
+  let targetDisp = null;
   try {
-    targetWork = screen.getDisplayMatching({
-      x: Math.round(bounds.x),
-      y: Math.round(bounds.y),
-      width: w,
-      height: h,
-    }).workArea;
+    targetDisp = screen.getDisplayNearestPoint({
+      x: Math.round(charCenterX),
+      y: Math.round(charCenterY),
+    });
   } catch {
-    targetWork = screen.getPrimaryDisplay().workArea;
+    targetDisp = screen.getPrimaryDisplay();
   }
+  const targetWork = targetDisp?.workArea || screen.getPrimaryDisplay().workArea;
 
-  const maxX = Math.max(union.minX, union.maxX - w);
-  const clampedX = Math.max(union.minX, Math.min(Math.round(bounds.x), maxX));
+  let minX = union.minX - cr.x;
+  let maxX = union.maxX - (cr.x + cr.width);
+  if (maxX < minX) {
+    minX = union.minX + 120 - (cr.x + cr.width);
+    maxX = union.maxX - 120 - cr.x;
+  }
+  const clampedX = Math.round(Math.max(minX, Math.min(Math.round(bounds.x), maxX)));
 
-  const minY = targetWork.y;
-  const maxY = Math.max(minY, targetWork.y + targetWork.height - h);
-  const clampedY = Math.max(minY, Math.min(Math.round(bounds.y), maxY));
+  const hasDisplayBelow = displays.some((d) => {
+    const dw = d.workArea;
+    return dw && dw.y >= targetWork.y + targetWork.height - 20;
+  });
+  let minY = union.minY - cr.y;
+  const maxBottom = hasDisplayBelow ? union.maxY : targetWork.y + targetWork.height;
+  let maxY = maxBottom - (cr.y + cr.height);
+  if (maxY < minY) {
+    minY = targetWork.y + 120 - (cr.y + cr.height);
+    maxY = maxBottom - 120 - cr.y;
+  }
+  const clampedY = Math.round(Math.max(minY, Math.min(Math.round(bounds.y), maxY)));
 
   return { x: clampedX, y: clampedY, width: w, height: h };
 }
 
-function isRectVisibleOnAnyDisplay(bounds) {
+function isRectVisibleOnAnyDisplay(bounds, rawCharRect = null) {
   if (!bounds) return false;
+  const cr = normalizeCharRect(rawCharRect || dragCharRect || lastKnownCharRect, {
+    width: bounds.width,
+    height: bounds.height,
+  });
+  const charLeft = bounds.x + cr.x;
+  const charTop = bounds.y + cr.y;
+  const charRight = charLeft + cr.width;
+  const charBottom = charTop + cr.height;
   const displays = screen.getAllDisplays();
   for (const d of displays) {
     const w = d.workArea;
-    const overlapW = Math.min(bounds.x + bounds.width, w.x + w.width) - Math.max(bounds.x, w.x);
-    const overlapH = Math.min(bounds.y + bounds.height, w.y + w.height) - Math.max(bounds.y, w.y);
-    if (overlapW >= 120 && overlapH >= 120) return true;
+    const overlapW = Math.min(charRight, w.x + w.width) - Math.max(charLeft, w.x);
+    const overlapH = Math.min(charBottom, w.y + w.height) - Math.max(charTop, w.y);
+    if (overlapW >= 60 && overlapH >= 60) return true;
   }
   return false;
 }
 
-function clampPetBoundsAboveTaskbar(bounds) {
-  return clampPetBoundsToDisplays(bounds);
+function clampPetBoundsAboveTaskbar(bounds, rawCharRect = null) {
+  return clampPetBoundsToDisplays(bounds, rawCharRect);
 }
 
 function applySnapToWindow(cand, winBounds) {
@@ -363,12 +484,15 @@ function applySnapToWindow(cand, winBounds) {
       ? Math.round((work?.y ?? 0) + 8 - charTopOffsetY)
       : Math.round(win.y - charFootOffsetY + 6);
 
-  const clampedBounds = clampPetBoundsAboveTaskbar({
-    x: targetX,
-    y: targetY,
-    width: winBounds.width,
-    height: winBounds.height,
-  });
+  const clampedBounds = clampPetBoundsAboveTaskbar(
+    {
+      x: targetX,
+      y: targetY,
+      width: winBounds.width,
+      height: winBounds.height,
+    },
+    cr
+  );
   petWindow.setBounds(clampedBounds);
 
   dockedTarget = {
@@ -378,6 +502,7 @@ function applySnapToWindow(cand, winBounds) {
     charCenterOffsetX,
     charTopOffsetY,
     charFootOffsetY,
+    charRect: cr,
     title: win.title,
     proc: win.proc,
   };
@@ -456,11 +581,62 @@ function handleDesktopSample(raw) {
   const fgProc = fgDip?.proc || '';
   const fgTitle = fgDip?.title || '';
   const isFullscreenGame = !!(fgDip && fgDip.isFullscreen && !isOwnDesktopAzurWindow(fgDip));
+  const sameDisplayFullscreen = isFullscreenGame ? isFullscreenOnPetDisplay(fgDip) : false;
   const isIde = !!(fgDip && isIdeApp(fgProc, fgTitle));
-  const mediaPlaying = !!raw.media?.playing;
-  const mediaSource = String(raw.media?.source || '');
+  const activity = classifyDesktopActivity(fgProc, fgTitle, isFullscreenGame);
+  latestActivityContext = { category: activity, proc: fgProc, title: fgTitle };
 
-  const ctxKey = `${mediaPlaying ? 1 : 0}|${mediaSource}|${fgProc}|${isFullscreenGame ? 1 : 0}|${isIde ? 1 : 0}`;
+  // 音乐软件白名单过滤 + 2 拍防抖：仅响应特定音乐播放器，避免网页视频或动态壁纸触发摇摆
+  const mediaSources = Array.isArray(raw.media?.sources)
+    ? raw.media.sources
+    : raw.media?.source
+      ? [raw.media.source]
+      : [];
+  const matchedMusicProc = mediaSources.find((p) => MUSIC_PLAYER_PROC_RE.test(String(p || '').trim())) || '';
+  const rawPlaying = !!matchedMusicProc;
+  const rawSource = matchedMusicProc;
+  if (rawPlaying) {
+    mediaFalseStreak = 0;
+    if (!lastSmoothedMedia || lastMediaSource !== rawSource) {
+      logger?.info('SENSOR', '检测到音乐软件播放', { source: rawSource });
+    }
+    lastSmoothedMedia = true;
+    lastMediaSource = rawSource;
+  } else {
+    mediaFalseStreak += 1;
+    if (mediaFalseStreak >= 2 && lastSmoothedMedia) {
+      logger?.info('SENSOR', '音乐软件播放结束', { prevSource: lastMediaSource });
+      lastSmoothedMedia = false;
+      lastMediaSource = '';
+    }
+  }
+  const mediaPlaying = lastSmoothedMedia;
+  const mediaSource = lastMediaSource;
+
+  // 同步全屏自动隐藏（仅同屏生效）
+  const winCfg = store?.load()?.window || {};
+  const autoHideEnabled = !!winCfg.autoHideFullscreen;
+  const nextFsHide = !!(autoHideEnabled && sameDisplayFullscreen);
+  if (nextFsHide !== isPetHiddenByFullscreen) {
+    isPetHiddenByFullscreen = nextFsHide;
+    syncEffectivePetVisibility(nextFsHide ? 'fullscreen-hide' : 'fullscreen-restore');
+  }
+
+  // 可选：邮件/聊天软件未读数增加时轻声播报（5 分钟冷却）
+  if (winCfg.mailNotify !== false && !isPetHiddenByFullscreen) {
+    if (detectUnreadIncrease(latestDipWindows) && Date.now() - lastMailVoiceAt >= 5 * 60 * 1000) {
+      lastMailVoiceAt = Date.now();
+      petWindow?.webContents.send('pet:voice-event', {
+        zone: 'mail',
+        reason: 'unread-message',
+      });
+    }
+  } else {
+    unreadBaselineReady = false;
+    lastUnreadCounts.clear();
+  }
+
+  const ctxKey = `${mediaPlaying ? 1 : 0}|${mediaSource}|${fgProc}|${isFullscreenGame ? 1 : 0}|${sameDisplayFullscreen ? 1 : 0}|${isIde ? 1 : 0}|${activity}`;
   if (ctxKey !== lastDesktopCtxKey) {
     lastDesktopCtxKey = ctxKey;
     petWindow?.webContents.send('pet:desktop-context', {
@@ -469,7 +645,9 @@ function handleDesktopSample(raw) {
       fgProc,
       fgTitle,
       isFullscreenGame,
+      sameDisplayFullscreen,
       isIde,
+      activity,
     });
   }
 
@@ -500,12 +678,15 @@ function handleDesktopSample(raw) {
         ? Math.round(work.y + 8 - (dockedTarget.charTopOffsetY ?? 0))
         : Math.round(targetWin.y - dockedTarget.charFootOffsetY + 6);
     if (Math.abs(nextX - curBounds.x) > 1 || Math.abs(nextY - curBounds.y) > 1) {
-      const clampedBounds = clampPetBoundsAboveTaskbar({
-        x: nextX,
-        y: nextY,
-        width: curBounds.width,
-        height: curBounds.height,
-      });
+      const clampedBounds = clampPetBoundsAboveTaskbar(
+        {
+          x: nextX,
+          y: nextY,
+          width: curBounds.width,
+          height: curBounds.height,
+        },
+        dockedTarget.charRect || null
+      );
       if (Math.abs(clampedBounds.x - curBounds.x) > 1 || Math.abs(clampedBounds.y - curBounds.y) > 1) {
         petWindow.setBounds(clampedBounds);
       }
@@ -547,6 +728,7 @@ function applyPetWindowScale(scale) {
     const work = screen.getDisplayMatching(nextBounds).workArea;
     petWindow.setMinimumSize(Math.min(PET_BASE_W, work.width), Math.min(PET_BASE_H, work.height));
     petWindow.setBounds(nextBounds);
+    logger?.info('WINDOW', '缩放调整窗口尺寸', { scale, from: curBounds, to: nextBounds, workArea: work });
     return nextBounds;
   }
   return curBounds;
@@ -723,11 +905,27 @@ function hydrateSkin(skin) {
 
 function getHydratedState() {
   const data = store.load();
-  const ships = data.ships.map((ship) => ({
-    ...ship,
-    skins: ship.skins.map(hydrateSkin),
-  }));
+  const gameChanged = gameService.ensureGameState(data);
+  if (gameChanged) {
+    store.save(data);
+  }
+  const ships = data.ships.map((ship) => {
+    const isOath = !!ship.oath;
+    const affection = typeof ship.affection === 'number' ? ship.affection : isOath ? 100 : 50;
+    const mood = typeof ship.mood === 'number' ? ship.mood : 100;
+    return {
+      ...ship,
+      affection,
+      mood,
+      affectionTier: gameService.getAffectionTier(affection, isOath),
+      moodTier: gameService.getMoodTier(mood),
+      skins: ship.skins.map(hydrateSkin),
+    };
+  });
   const active = store.getActiveSelection(data);
+  const activeShipHydrated = active
+    ? ships.find((s) => s.id === active.ship.id) || active.ship
+    : null;
   const activeHydrated = active
     ? {
         slotIndex: active.slotIndex,
@@ -737,6 +935,11 @@ function getHydratedState() {
           enName: active.ship.enName,
           persona: active.ship.persona,
           oath: !!active.ship.oath,
+          introduced: active.ship.introduced !== false,
+          affection: activeShipHydrated.affection,
+          mood: activeShipHydrated.mood,
+          affectionTier: activeShipHydrated.affectionTier,
+          moodTier: activeShipHydrated.moodTier,
         },
         skin: hydrateSkin(active.skin),
       }
@@ -746,6 +949,7 @@ function getHydratedState() {
     ...data,
     ships,
     active: activeHydrated,
+    game: gameService.buildPublicGameSummary(data),
   };
 }
 
@@ -793,7 +997,8 @@ function createPetWindow() {
   const rawX = typeof data.window.x === 'number' ? data.window.x : primaryWork.x + primaryWork.width - winW - 12;
   const rawY = typeof data.window.y === 'number' ? data.window.y : primaryWork.y + primaryWork.height - winH;
   const rawBounds = { x: rawX, y: rawY, width: winW, height: winH };
-  const safeBounds = isRectVisibleOnAnyDisplay(rawBounds)
+  const wasOffscreen = !isRectVisibleOnAnyDisplay(rawBounds);
+  const safeBounds = !wasOffscreen
     ? clampPetBoundsToDisplays(rawBounds)
     : clampPetBoundsToDisplays({
         x: primaryWork.x + primaryWork.width - winW - 12,
@@ -801,6 +1006,15 @@ function createPetWindow() {
         width: winW,
         height: winH,
       });
+
+  logger?.info('WINDOW', '创建桌宠窗口', {
+    initScale,
+    rawBounds,
+    safeBounds,
+    wasOffscreen,
+    primaryWork,
+    alwaysOnTop: data.window.alwaysOnTop !== false,
+  });
 
   petWindow = new BrowserWindow({
     width: safeBounds.width,
@@ -827,6 +1041,7 @@ function createPetWindow() {
       preload: path.join(__dirname, 'preload.js'),
       contextIsolation: true,
       nodeIntegration: false,
+      backgroundThrottling: false,
     },
   });
 
@@ -839,8 +1054,15 @@ function createPetWindow() {
     petWindow?.webContents.setZoomFactor(1);
     petWindow?.webContents.setVisualZoomLevelLimits(1, 1).catch(() => {});
   });
+  petWindow.webContents.on('console-message', (_e, level, msg, line, sourceId) => {
+    if (level >= 1 && !String(msg || '').includes('Insecure Content-Security-Policy')) {
+      const lvl = level >= 2 ? 'ERROR' : 'WARN';
+      logger?.[lvl === 'ERROR' ? 'error' : 'warn']('CONSOLE', msg, { line, sourceId });
+    }
+  });
   petWindow.webContents.on('render-process-gone', (_e, details) => {
     console.error('[DesktopAzur] petWindow render-process-gone:', details);
+    logger?.error('RENDER', 'petWindow 渲染进程崩溃 (render-process-gone)', details);
     if (!app.isQuitting && petWindow && !petWindow.isDestroyed()) {
       setTimeout(() => {
         if (petWindow && !petWindow.isDestroyed()) {
@@ -883,6 +1105,8 @@ function createPetWindow() {
       broadcastState,
       applyPetWindowScale,
       getHydratedState,
+      clampPetBoundsToDisplays,
+      isRectVisibleOnAnyDisplay,
     });
   }
 }
@@ -918,6 +1142,7 @@ function openHubWindow(tab = 'dock') {
       preload: path.join(__dirname, 'preload.js'),
       contextIsolation: true,
       nodeIntegration: false,
+      backgroundThrottling: false,
     },
   });
 
@@ -942,30 +1167,44 @@ function openHubWindow(tab = 'dock') {
  * 无 DWM 销毁式隐藏/显示：通过 setOpacity + 锁定穿透 + 暂停渲染循环实现，
  * 彻底避免 Windows 下 SW_HIDE -> SW_SHOWNOACTIVATE 重建透明窗口引发的顶部系统框与屏外黑块。
  */
-function setPetVisible(visible) {
+function syncEffectivePetVisibility(reason = 'manual') {
   if (!petWindow || petWindow.isDestroyed()) return;
-  const nextHidden = !visible;
+  const nextHidden = !!(isPetHiddenByUser || isPetHiddenByFullscreen);
+  if (nextHidden === isPetHidden) return;
   isPetHidden = nextHidden;
+  const curBounds = petWindow.getBounds();
   if (nextHidden) {
     stopWindowDrag(false);
+    petWindow.setAlwaysOnTop(false);
     petWindow.setOpacity(0);
     petWindow.setIgnoreMouseEvents(true);
     petWindow.webContents.send('window:reset-interaction');
-    petWindow.webContents.send('pet:visibility-change', { visible: false });
+    petWindow.webContents.send('pet:visibility-change', { visible: false, reason });
+    logger?.info('WINDOW', `隐藏桌宠窗口 (${reason})`, { bounds: curBounds });
   } else {
-    const safeBounds = clampPetBoundsToDisplays(petWindow.getBounds());
+    const safeBounds = clampPetBoundsToDisplays(curBounds);
+    const shouldStayOnTop = store?.load()?.window?.alwaysOnTop !== false;
     petWindow.setBounds(safeBounds);
     petWindow.setOpacity(1);
     petWindow.setIgnoreMouseEvents(true, { forward: true });
+    if (shouldStayOnTop) {
+      petWindow.setAlwaysOnTop(true, 'screen-saver');
+    }
     if (!petWindow.isVisible()) petWindow.showInactive();
-    petWindow.webContents.send('pet:visibility-change', { visible: true });
+    petWindow.webContents.send('pet:visibility-change', { visible: true, reason });
+    logger?.info('WINDOW', `显示桌宠窗口 (${reason})`, { from: curBounds, to: safeBounds, shouldStayOnTop });
   }
   updateTrayMenu();
 }
 
+function setPetVisible(visible) {
+  isPetHiddenByUser = !visible;
+  syncEffectivePetVisibility(visible ? 'manual-show' : 'manual-hide');
+}
+
 function togglePetVisibility() {
   if (!petWindow || petWindow.isDestroyed()) return;
-  setPetVisible(isPetHidden || !petWindow.isVisible());
+  setPetVisible(isPetHiddenByUser || !petWindow.isVisible());
 }
 
 function switchNextSecretary() {
@@ -980,6 +1219,7 @@ function switchNextSecretary() {
 function toggleDisplayMode() {
   const cur = store.load();
   cur.window.displayMode = cur.window.displayMode === 'chibi' ? 'full' : 'chibi';
+  lastKnownCharRect = null;
   store.save(cur);
   broadcastState();
   return cur.window.displayMode;
@@ -991,6 +1231,7 @@ function updateTrayMenu() {
   const isChibi = (data.window.displayMode || 'chibi') === 'chibi';
   const isTop = data.window.alwaysOnTop !== false;
   const isLocked = !!data.window.isLocked;
+  const autoHideFs = !!data.window.autoHideFullscreen;
   const menu = Menu.buildFromTemplate([
     { label: '⚓ 船坞', click: () => openHubWindow('dock') },
     { label: isChibi ? '✨ 展开立绘' : '🐣 Q版待机', click: () => toggleDisplayMode() },
@@ -1020,7 +1261,30 @@ function updateTrayMenu() {
         broadcastState();
       },
     },
+    {
+      label: `${autoHideFs ? '✅' : '⬜'} 全屏自动隐藏`,
+      click: () => {
+        const cur = store.load();
+        const next = !cur.window.autoHideFullscreen;
+        cur.window.autoHideFullscreen = next;
+        store.save(cur);
+        if (!next && isPetHiddenByFullscreen) {
+          isPetHiddenByFullscreen = false;
+          syncEffectivePetVisibility('fullscreen-disabled');
+        }
+        broadcastState();
+      },
+    },
     { type: 'separator' },
+    {
+      label: '📄 打开日志目录',
+      click: () => {
+        if (logger?.logsDir) {
+          logger.flushSync();
+          shell.openPath(logger.logsDir);
+        }
+      },
+    },
     {
       label: '🚪 退出',
       click: () => {
@@ -1122,6 +1386,23 @@ async function importLocalFolderToDock(shipNameInput) {
 function setupIpc() {
   ipcMain.handle('state:get', () => getHydratedState());
 
+  ipcMain.on('log:write', (_e, payload) => {
+    if (!logger || !payload) return;
+    const lvl = String(payload.level || 'INFO').toUpperCase();
+    const tag = String(payload.tag || 'RENDER').toUpperCase();
+    const msg = String(payload.message || '');
+    if (lvl === 'ERROR') logger.error(tag, msg, payload.data);
+    else if (lvl === 'WARN') logger.warn(tag, msg, payload.data);
+    else logger.info(tag, msg, payload.data);
+  });
+
+  ipcMain.handle('log:open-dir', async () => {
+    if (!logger?.logsDir) return { ok: false };
+    logger.flushSync();
+    const errStr = await shell.openPath(logger.logsDir);
+    return { ok: !errStr, path: logger.logsDir, error: errStr || '' };
+  });
+
   ipcMain.on('window:set-ignore-mouse', (_e, ignore) => {
     if (!petWindow || petWindow.isDestroyed()) return;
     if (isPetHidden) {
@@ -1160,6 +1441,9 @@ function setupIpc() {
     clearDockedTarget(false);
     stopWindowDrag(false);
     dragCharRect = charRect || null;
+    if (charRect && charRect.width > 10 && charRect.height > 10) {
+      lastKnownCharRect = charRect;
+    }
     dragStartCursor = screen.getCursorScreenPoint();
     dragStartBounds = petWindow.getBounds();
     desktopSensor?.setFastMode(true);
@@ -1172,12 +1456,15 @@ function setupIpc() {
       const cur = screen.getCursorScreenPoint();
       const nx = Math.round(dragStartBounds.x + (cur.x - dragStartCursor.x));
       const ny = Math.round(dragStartBounds.y + (cur.y - dragStartCursor.y));
-      const nextBounds = clampPetBoundsAboveTaskbar({
-        x: nx,
-        y: ny,
-        width: dragStartBounds.width,
-        height: dragStartBounds.height,
-      });
+      const nextBounds = clampPetBoundsAboveTaskbar(
+        {
+          x: nx,
+          y: ny,
+          width: dragStartBounds.width,
+          height: dragStartBounds.height,
+        },
+        dragCharRect
+      );
       petWindow.setBounds(nextBounds);
       const cand = findDockCandidate(nextBounds, dragCharRect);
       sendSnapPreview(!!cand, cand?.win?.title || cand?.win?.proc || '');
@@ -1186,12 +1473,20 @@ function setupIpc() {
 
   ipcMain.on('window:drag-end', (_e, charRect) => {
     const stableCharRect = dragCharRect || charRect || null;
+    if (stableCharRect && stableCharRect.width > 10 && stableCharRect.height > 10) {
+      lastKnownCharRect = stableCharRect;
+    }
     const finalBounds = petWindow && !petWindow.isDestroyed() ? petWindow.getBounds() : null;
     const cand = finalBounds ? findDockCandidate(finalBounds, stableCharRect) : null;
     stopWindowDrag(!cand);
     if (cand && finalBounds) {
       applySnapToWindow(cand, finalBounds);
     }
+    logger?.info('WINDOW', '拖拽结束', {
+      finalBounds,
+      docked: !!cand,
+      dockTarget: cand?.win?.proc || '',
+    });
     dragCharRect = null;
   });
 
@@ -1215,7 +1510,11 @@ function setupIpc() {
   ipcMain.handle('window:set-display-mode', (_e, mode) => {
     clearDockedTarget(false);
     const data = store.load();
-    data.window.displayMode = mode === 'full' ? 'full' : 'chibi';
+    const nextMode = mode === 'full' ? 'full' : 'chibi';
+    if (data.window.displayMode !== nextMode) {
+      lastKnownCharRect = null;
+    }
+    data.window.displayMode = nextMode;
     store.save(data);
     broadcastState();
     return data.window.displayMode;
@@ -1229,12 +1528,98 @@ function setupIpc() {
     return data.window.showHitZones;
   });
 
-  ipcMain.handle('window:toggle-dnd', () => {
+  // 轻游戏养成 IPC
+  ipcMain.handle('game:interact', (_e, { shipId, zone } = {}) => {
     const data = store.load();
-    data.window.dndMode = !data.window.dndMode;
+    const active = store.getActiveSelection(data);
+    const targetShipId = shipId || active?.ship?.id || '';
+    const res = gameService.recordInteraction(data, targetShipId, zone || 'body');
+    if (res.changed) {
+      store.save(data);
+      broadcastState();
+    }
+    return res;
+  });
+
+  ipcMain.handle('game:buy-food', (_e, { foodId, qty = 1 } = {}) => {
+    const data = store.load();
+    const res = gameService.buyFood(data, foodId, qty);
+    if (res.ok) {
+      store.save(data);
+      broadcastState();
+    }
+    return res;
+  });
+
+  ipcMain.handle('game:feed-food', (_e, { shipId, foodId } = {}) => {
+    const data = store.load();
+    const active = store.getActiveSelection(data);
+    const targetShipId = shipId || active?.ship?.id || '';
+    const res = gameService.feedFood(data, targetShipId, foodId);
+    if (res.ok) {
+      store.save(data);
+      broadcastState();
+    }
+    return res;
+  });
+
+  ipcMain.handle('game:claim-task', (_e, { taskId } = {}) => {
+    const data = store.load();
+    const res = gameService.claimTask(data, taskId);
+    if (res.ok) {
+      store.save(data);
+      broadcastState();
+      const allDailyClaimed = (gameService.DAILY_TASK_DEFS || []).every(
+        (d) => !!data.game?.tasks?.dailyClaimed?.[d.id]
+      );
+      const isMvp = String(taskId || '').startsWith('w_') || allDailyClaimed;
+      petWindow?.webContents.send('pet:voice-event', {
+        zone: isMvp ? 'mvp' : 'mission_complete',
+        reason: isMvp ? 'task-all-clear' : 'task-claim',
+      });
+    }
+    return res;
+  });
+
+  ipcMain.handle('game:claim-all-tasks', () => {
+    const data = store.load();
+    const prevWeekly = { ...(data.game?.tasks?.weeklyClaimed || {}) };
+    const res = gameService.claimAllTasks(data);
+    if (res.claimedCount > 0) {
+      store.save(data);
+      broadcastState();
+      const curWeekly = data.game?.tasks?.weeklyClaimed || {};
+      const claimedAnyWeekly = Object.keys(curWeekly).some((k) => curWeekly[k] && !prevWeekly[k]);
+      const allDailyClaimed = (gameService.DAILY_TASK_DEFS || []).every(
+        (d) => !!data.game?.tasks?.dailyClaimed?.[d.id]
+      );
+      const isMvp = claimedAnyWeekly || allDailyClaimed;
+      petWindow?.webContents.send('pet:voice-event', {
+        zone: isMvp ? 'mvp' : 'mission_complete',
+        reason: isMvp ? 'task-all-clear' : 'task-claim-all',
+      });
+    }
+    return res;
+  });
+
+  ipcMain.handle('game:complete-focus', (_e, { shipId, minutes } = {}) => {
+    const data = store.load();
+    const active = store.getActiveSelection(data);
+    const targetShipId = shipId || active?.ship?.id || '';
+    const res = gameService.completeFocus(data, targetShipId, minutes);
     store.save(data);
     broadcastState();
-    return data.window.dndMode;
+    return res;
+  });
+
+  ipcMain.handle('game:debug-adjust', (_e, { shipId, patch } = {}) => {
+    const data = store.load();
+    const active = store.getActiveSelection(data);
+    const targetShipId = shipId || active?.ship?.id || '';
+    const res = gameService.debugAdjust(data, targetShipId, patch || {});
+    store.save(data);
+    broadcastState();
+    return res;
   });
 
   ipcMain.handle('dock:save-skin-preview', (_e, { shipId, skinId, dataUrl }) => {
@@ -1261,7 +1646,54 @@ function setupIpc() {
 
   ipcMain.handle('voice:get-interaction', async (_e, payload) => {
     if (!voiceService) return { ok: false, text: '', audioUrl: '' };
-    const res = await voiceService.getInteraction(payload || {});
+    const data = store.load();
+    const ship = (data.ships || []).find((s) => s.id === payload?.shipId);
+    const res = await voiceService.getInteraction({
+      ...(payload || {}),
+      affection: typeof ship?.affection === 'number' ? ship.affection : (payload?.affection ?? 50),
+      voicePoolConfig: data.voicePoolConfig,
+    });
+    return {
+      ...res,
+      audioUrl: res.audioRel ? toVoiceUrl(res.audioRel) : '',
+    };
+  });
+
+  ipcMain.handle('voice:get-catalog', (_e, payload) => {
+    if (!voiceService) return { ok: false, items: [] };
+    const data = store.load();
+    const ship = (data.ships || []).find((s) => s.id === payload?.shipId);
+    return voiceService.getVoiceCatalog({
+      ...(payload || {}),
+      affection: typeof ship?.affection === 'number' ? ship.affection : 50,
+      isOath: !!(ship?.oath || payload?.isOath),
+      voicePoolConfig: data.voicePoolConfig,
+    });
+  });
+
+  ipcMain.handle('voice:save-pool', (_e, { skinPoolKey, enabledKeys } = {}) => {
+    if (!skinPoolKey) return { ok: false };
+    const data = store.load();
+    data.voicePoolConfig = data.voicePoolConfig || { bySkin: {} };
+    data.voicePoolConfig.bySkin = data.voicePoolConfig.bySkin || {};
+    if (enabledKeys === null) {
+      delete data.voicePoolConfig.bySkin[String(skinPoolKey)];
+    } else if (Array.isArray(enabledKeys)) {
+      data.voicePoolConfig.bySkin[String(skinPoolKey)] = [...new Set(enabledKeys.map(String))];
+    }
+    store.save(data);
+    broadcastState();
+    return { ok: true };
+  });
+
+  ipcMain.handle('voice:preview', async (_e, payload) => {
+    if (!voiceService || !payload?.voiceKey) return { ok: false, text: '', audioUrl: '' };
+    const data = store.load();
+    const res = await voiceService.getInteraction({
+      ...payload,
+      strictKey: payload.voiceKey,
+      voicePoolConfig: data.voicePoolConfig,
+    });
     return {
       ...res,
       audioUrl: res.audioRel ? toVoiceUrl(res.audioRel) : '',
@@ -1792,14 +2224,25 @@ function setupIpc() {
 
   ipcMain.handle('dock:toggle-oath', async (_e, { shipId }) => {
     const data = store.load();
+    gameService.ensureGameState(data);
     const ship = data.ships.find((s) => s.id === shipId);
-    if (!ship) return { oath: false, playedOnPet: false, voice: null };
+    if (!ship) return { ok: false, oath: false, playedOnPet: false, voice: null };
+    if (!ship.oath && (Number(ship.affection) || 0) < 100) {
+      return {
+        ok: false,
+        oath: false,
+        playedOnPet: false,
+        voice: null,
+        error: '亲密度满 100 后方可缔结誓约',
+      };
+    }
     ship.oath = !ship.oath;
+    if (ship.oath && ship.affection < 100) ship.affection = 100;
     store.save(data);
     broadcastState();
 
     if (!ship.oath) {
-      return { oath: false, playedOnPet: false, voice: null };
+      return { ok: true, oath: false, playedOnPet: false, voice: null };
     }
 
     const active = getHydratedState()?.active;
@@ -1835,12 +2278,26 @@ function setupIpc() {
     return { oath: true, playedOnPet: false, voice: voicePayload };
   });
 
+  ipcMain.handle('dock:mark-introduced', (_e, { shipId } = {}) => {
+    if (!shipId) return false;
+    const data = store.load();
+    const ship = data.ships.find((s) => s.id === shipId);
+    if (!ship || ship.introduced !== false) return false;
+    ship.introduced = true;
+    store.save(data);
+    broadcastState();
+    return true;
+  });
+
   ipcMain.handle('settings:save', (_e, patch) => {
     const data = store.load();
     if (patch.rotation) data.rotation = { ...data.rotation, ...patch.rotation };
     if (patch.reminders) data.reminders = { ...data.reminders, ...patch.reminders };
     if (patch.ai) data.ai = { ...data.ai, ...patch.ai };
     if (patch.window) {
+      if (patch.window.displayMode && patch.window.displayMode !== data.window.displayMode) {
+        lastKnownCharRect = null;
+      }
       data.window = { ...data.window, ...patch.window };
       if (typeof patch.window.scale === 'number') {
         data.window.scale = clampScale(patch.window.scale);
@@ -1859,6 +2316,10 @@ function setupIpc() {
       }
       if (typeof patch.window.openAtLogin === 'boolean') {
         applyOpenAtLogin(patch.window.openAtLogin);
+      }
+      if (typeof patch.window.autoHideFullscreen === 'boolean' && !patch.window.autoHideFullscreen && isPetHiddenByFullscreen) {
+        isPetHiddenByFullscreen = false;
+        syncEffectivePetVisibility('fullscreen-disabled');
       }
     }
     store.save(data);
@@ -1883,6 +2344,7 @@ function setupIpc() {
       event.sender.send('supply:progress', { supplyId: item.supplyId, message: msg });
     });
     const data = store.load();
+    const existedBefore = data.ships.some((s) => s.id === item.shipId);
     store.upsertShipAndSkin(
       data,
       {
@@ -1896,6 +2358,10 @@ function setupIpc() {
       },
       skinMeta
     );
+    if (!existedBefore) {
+      const addedShip = data.ships.find((s) => s.id === item.shipId);
+      if (addedShip) addedShip.introduced = false;
+    }
     store.save(data);
     broadcastState();
     return skinMeta;
@@ -1909,7 +2375,20 @@ function setupIpc() {
     const defaultPersona =
       active?.ship?.persona ||
       `你是《碧蓝航线》中的舰娘「${shipName}」，正在作为秘书舰陪伴指挥官工作与生活。请用贴合角色性格的简短自然中文（1~3句）回应指挥官。`;
-    const systemPrompt = data.ai.customPrompt?.trim() || defaultPersona;
+    let systemPrompt = data.ai.customPrompt?.trim() || defaultPersona;
+    if (data.window?.activityAware !== false && latestActivityContext?.category && latestActivityContext.category !== 'idle') {
+      const actLabelMap = {
+        coding: '正在写代码',
+        video: '正在看视频',
+        game: '正在玩游戏',
+        office: '正在办公或学习',
+        browse: '正在浏览网页社区',
+      };
+      const label = actLabelMap[latestActivityContext.category];
+      if (label) {
+        systemPrompt += `\n（当前观察：指挥官此刻${label}，可自然轻巧地呼应一句，不必刻意报软件名。）`;
+      }
+    }
 
     if (!data.ai.apiKey || !data.ai.apiKey.trim()) {
       const offlineMap = {
@@ -1983,6 +2462,8 @@ if (gotSingleInstanceLock) {
     ];
     const bundledDataDir = bundledDataCandidates.find((d) => fs.existsSync(d)) || '';
     const userDataDir = app.getPath('userData');
+    logger = createLogger(userDataDir);
+    await logger.logStartupEnvironment({ app, screen });
     store = createDockStore(userDataDir, bundledSamples);
     const initData = store.seedInitialSamplesIfEmpty();
     isWindowLocked = !!initData?.window?.isLocked;
@@ -2001,10 +2482,74 @@ if (gotSingleInstanceLock) {
     createTray();
     restartBackgroundTimers();
     if (!isSelfCheck) {
-      desktopSensor = new DesktopSensor();
+      clearInterval(gameTickTimer);
+      gameTickTimer = setInterval(() => {
+        try {
+          const cur = store.load();
+          gameService.ensureGameState(cur);
+          const active = store.getActiveSelection(cur);
+          const activeShip = active ? cur.ships.find((s) => s.id === active.ship.id) : null;
+          const prevSupply = Number(cur.game?.dorm?.supply) || 0;
+          const prevMood = typeof activeShip?.mood === 'number' ? activeShip.mood : 100;
+          const changed = gameService.tickOnlineMinute(cur, active?.ship?.id || '');
+          if (changed) {
+            store.save(cur);
+            broadcastState();
+          }
+          const nextSupply = Number(cur.game?.dorm?.supply) || 0;
+          const nextMood = typeof activeShip?.mood === 'number' ? activeShip.mood : 100;
+          const dormEmpty = prevSupply > 0 && nextSupply === 0;
+          const lowMood = prevMood >= 40 && nextMood < 40;
+          if ((dormEmpty || lowMood) && Date.now() - lastHpWarningAt >= 30 * 60 * 1000) {
+            lastHpWarningAt = Date.now();
+            petWindow?.webContents.send('pet:voice-event', {
+              zone: 'hp_warning',
+              reason: dormEmpty ? 'dorm-empty' : 'low-mood',
+            });
+          }
+        } catch (err) {
+          logger?.warn('GAME', '在线分钟结算异常', { error: err?.message || String(err) });
+        }
+      }, 60 * 1000);
+      clearInterval(afkCheckTimer);
+      afkCheckTimer = setInterval(() => {
+        try {
+          const idleSec = powerMonitor.getSystemIdleTime();
+          if (idleSec >= 1200) {
+            wasLongAfk = true;
+          } else if (wasLongAfk && idleSec < 30) {
+            wasLongAfk = false;
+            petWindow?.webContents.send('pet:welcome-back');
+          }
+        } catch {}
+      }, 20 * 1000);
+      desktopSensor = new DesktopSensor({ logger });
       desktopSensor.on('sample', handleDesktopSample);
       desktopSensor.start();
     }
+    const onDisplayChanged = (eventName) => {
+      if (!petWindow || petWindow.isDestroyed()) return;
+      const before = petWindow.getBounds();
+      const safe = isRectVisibleOnAnyDisplay(before)
+        ? clampPetBoundsToDisplays(before)
+        : computePetWindowBoundsForScale(store.load()?.window?.scale || 1);
+      if (safe.x !== before.x || safe.y !== before.y || safe.width !== before.width || safe.height !== before.height) {
+        petWindow.setBounds(safe);
+      }
+      logger?.info('WINDOW', `显示器配置变化 (${eventName})`, {
+        before,
+        after: safe,
+        displays: screen.getAllDisplays().map((d) => ({
+          id: d.id,
+          workArea: d.workArea,
+          scaleFactor: d.scaleFactor,
+          hz: d.displayFrequency,
+        })),
+      });
+    };
+    screen.on('display-added', () => onDisplayChanged('display-added'));
+    screen.on('display-removed', () => onDisplayChanged('display-removed'));
+    screen.on('display-metrics-changed', () => onDisplayChanged('display-metrics-changed'));
     globalShortcut.register('CommandOrControl+Shift+H', togglePetVisibility);
     powerMonitor.on('unlock-screen', () => petWindow?.webContents.send('pet:welcome-back'));
     powerMonitor.on('resume', () => petWindow?.webContents.send('pet:welcome-back'));
@@ -2012,6 +2557,8 @@ if (gotSingleInstanceLock) {
 }
 
 app.on('will-quit', () => {
+  logger?.info('BOOT', '应用退出 (will-quit)');
+  logger?.flushSync();
   globalShortcut.unregisterAll();
   stopWindowDrag(false);
   clearInterval(dropFallTimer);
@@ -2019,6 +2566,8 @@ app.on('will-quit', () => {
   desktopSensor = null;
   clearTimeout(movedSaveTimer);
   clearInterval(rotationTimer);
+  clearInterval(gameTickTimer);
+  clearInterval(afkCheckTimer);
   if (assetServer) assetServer.close();
 });
 
