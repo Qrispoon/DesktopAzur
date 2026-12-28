@@ -181,6 +181,9 @@ renderer.onTick = () => {
   if (bubbleVisible) {
     positionBubbleNearCharacter(true);
   }
+  if (!state.isHiddenByUser) {
+    syncCharRectToMain(false);
+  }
 };
 
 function syncRenderSuspension() {
@@ -284,9 +287,47 @@ function getCharDragRect() {
   };
 }
 
-function syncCharRectToMain() {
-  const r = getCharDragRect();
-  if (r) window.desktopAzur.reportCharRect?.(r);
+let lastReportedCharState = null;
+
+function syncCharRectToMain(force = false) {
+  const charRect = getCharDragRect();
+  const uiRects = [];
+  const interactiveEls = document.querySelectorAll('.ui-interactive:not(.hidden)');
+  for (const el of interactiveEls) {
+    const r = el.getBoundingClientRect();
+    if (r.width <= 0 || r.height <= 0) continue;
+    uiRects.push({
+      x: Math.round(r.left),
+      y: Math.round(r.top),
+      width: Math.round(r.width),
+      height: Math.round(r.height),
+    });
+  }
+  const hasOpenPanel =
+    !!(els.contextMenu && !els.contextMenu.classList.contains('hidden')) ||
+    !!(els.chatPanel && !els.chatPanel.classList.contains('hidden')) ||
+    !!(els.voicePoolPanel && !els.voicePoolPanel.classList.contains('hidden')) ||
+    !!(els.cheatSheetPanel && !els.cheatSheetPanel.classList.contains('hidden'));
+
+  const prev = lastReportedCharState;
+  const charMoved =
+    !prev?.charRect !== !charRect ||
+    (charRect &&
+      prev?.charRect &&
+      (Math.abs(charRect.x - prev.charRect.x) >= 4 ||
+        Math.abs(charRect.y - prev.charRect.y) >= 4 ||
+        Math.abs(charRect.width - prev.charRect.width) >= 4 ||
+        Math.abs(charRect.height - prev.charRect.height) >= 4));
+  const changed =
+    force ||
+    !prev ||
+    prev.hasOpenPanel !== hasOpenPanel ||
+    prev.uiCount !== uiRects.length ||
+    charMoved;
+  if (!changed) return;
+
+  lastReportedCharState = { charRect, uiCount: uiRects.length, hasOpenPanel };
+  window.desktopAzur.reportCharRect?.({ charRect, uiRects, hasOpenPanel });
 }
 
 function resetInteractionState() {
@@ -1229,10 +1270,10 @@ async function syncState(nextState, isFirstLoad = false) {
       positionBubbleNearCharacter();
       positionCommissionBanner();
       positionModeToggleNearCharacter();
-      syncCharRectToMain();
+      syncCharRectToMain(true);
       requestAnimationFrame(() => {
         positionModeToggleNearCharacter();
-        syncCharRectToMain();
+        syncCharRectToMain(true);
       });
       if (state.showHitZones) renderHitZoneOverlay();
       state.ignoreMouse = null;
@@ -1433,6 +1474,7 @@ function syncWindowFocusable() {
 function closePanels() {
   els.contextMenu.classList.add('hidden');
   els.menuFeedWrap?.classList.remove('open');
+  syncCharRectToMain(true);
   els.menuDevToolsWrap?.classList.remove('open');
   els.menuFocusWrap?.classList.remove('open');
   els.chatPanel.classList.add('hidden');
@@ -1516,7 +1558,7 @@ window.addEventListener('resize', () => {
   if (!els.bubble.classList.contains('hidden')) positionBubbleNearCharacter();
   if (!els.commissionBanner?.classList.contains('hidden')) positionCommissionBanner();
   positionModeToggleNearCharacter();
-  syncCharRectToMain();
+  syncCharRectToMain(true);
   if (state.showHitZones) renderHitZoneOverlay();
 });
 
@@ -1532,7 +1574,7 @@ window.addEventListener('resize', () => {
   const onChange = () => {
     renderer.resize(window.innerWidth, window.innerHeight);
     positionModeToggleNearCharacter();
-    syncCharRectToMain();
+    syncCharRectToMain(true);
     bind();
   };
   bind();
@@ -1657,7 +1699,7 @@ window.addEventListener('mouseup', (e) => {
   state.dragging = false;
   els.canvasMount.classList.remove('dragging');
   if (mode === 'offset') {
-    syncCharRectToMain();
+    syncCharRectToMain(true);
   }
 
   if (mode === 'interact' || (mode === 'click-or-window' && !moved)) {
@@ -1744,6 +1786,8 @@ window.addEventListener('contextmenu', (e) => {
   els.menuDevToolsWrap?.classList.remove('open', 'flip-left', 'flip-up');
   els.menuFocusWrap?.classList.remove('open', 'flip-left', 'flip-up');
   menu.classList.remove('hidden');
+  setMouseIgnore(false, true);
+  syncCharRectToMain(true);
   const maxLeft = window.innerWidth - menu.offsetWidth - 10;
   const maxTop = window.innerHeight - menu.offsetHeight - 10;
   const left = Math.max(10, Math.min(e.clientX, maxLeft));
@@ -1852,6 +1896,7 @@ els.contextMenu.addEventListener('mousedown', async (e) => {
   clearTimeout(subMenuHideTimer);
   els.contextMenu.classList.add('hidden');
   els.menuFeedWrap?.classList.remove('open');
+  syncCharRectToMain(true);
   els.menuDevToolsWrap?.classList.remove('open');
   els.menuFocusWrap?.classList.remove('open');
 
@@ -2231,11 +2276,19 @@ window.desktopAzur.onDesktopContext?.((ctx) => {
 window.desktopAzur.onVisibilityChange?.((info) => {
   const nextHidden = info?.visible === false;
   state.isHiddenByUser = nextHidden;
+  if (nextHidden) {
+    document.body.style.visibility = 'hidden';
+    document.body.style.opacity = '0';
+  } else {
+    document.body.style.visibility = '';
+    document.body.style.opacity = '';
+  }
   syncRenderSuspension();
   if (nextHidden && info?.reason === 'manual-hide') {
     state.manualHiddenSinceAt = Date.now();
   } else if (!nextHidden) {
     state.ignoreMouse = null;
+    syncCharRectToMain(true);
     if (
       state.manualHiddenSinceAt > 0 &&
       Date.now() - state.manualHiddenSinceAt >= 2 * 60 * 60 * 1000

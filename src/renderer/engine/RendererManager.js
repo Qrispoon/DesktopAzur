@@ -177,6 +177,11 @@ window.RendererManager = class RendererManager {
     try {
       if (next) {
         this.app.ticker.stop();
+        const gl = this.app?.renderer?.gl;
+        if (gl && !this.contextLost) {
+          gl.clearColor(0, 0, 0, 0);
+          gl.clear(gl.COLOR_BUFFER_BIT);
+        }
       } else if (!this.contextLost) {
         this.app.ticker.start();
         try {

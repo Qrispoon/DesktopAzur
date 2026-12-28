@@ -89,6 +89,8 @@ let lastRendererMouseIpcAt = 0;
 let cursorGuardTimer = null;
 let lastCursorGuardLogAt = 0;
 let resumeReinforceTimer = null;
+let latestUiRects = [];
+let latestHasOpenPanel = false;
 let mediaFalseStreak = 0;
 let lastSmoothedMedia = false;
 let lastMediaSource = '';
@@ -1193,6 +1195,44 @@ function openHubWindow(tab = 'dock') {
   });
 }
 
+function isCursorOverInteractiveArea(cur, bounds) {
+  const inWindow =
+    cur.x >= bounds.x &&
+    cur.x <= bounds.x + bounds.width &&
+    cur.y >= bounds.y &&
+    cur.y <= bounds.y + bounds.height;
+  if (!inWindow) return { inWindow: false, shouldCapture: false, rx: 0, ry: 0, charRect: null };
+  if (latestHasOpenPanel) {
+    return { inWindow: true, shouldCapture: true, rx: cur.x - bounds.x, ry: cur.y - bounds.y, charRect: lastKnownCharRect };
+  }
+  const rx = cur.x - bounds.x;
+  const ry = cur.y - bounds.y;
+  const cr = normalizeCharRect(lastKnownCharRect, bounds);
+  const charPad = 18;
+  const inChar =
+    rx >= cr.x - charPad &&
+    rx <= cr.x + cr.width + charPad &&
+    ry >= cr.y - charPad &&
+    ry <= cr.y + cr.height + charPad;
+  if (inChar) {
+    return { inWindow: true, shouldCapture: true, rx, ry, charRect: cr };
+  }
+  const uiPad = 8;
+  for (let i = 0; i < latestUiRects.length; i++) {
+    const r = latestUiRects[i];
+    if (!r) continue;
+    if (
+      rx >= r.x - uiPad &&
+      rx <= r.x + r.width + uiPad &&
+      ry >= r.y - uiPad &&
+      ry <= r.y + r.height + uiPad
+    ) {
+      return { inWindow: true, shouldCapture: true, rx, ry, charRect: cr };
+    }
+  }
+  return { inWindow: true, shouldCapture: false, rx, ry, charRect: cr };
+}
+
 function reinforcePetWindowAfterResume(reason = 'resume', scheduleDelayed = true) {
   if (!petWindow || petWindow.isDestroyed() || isPetHidden) return;
   const curBounds = petWindow.getBounds();
@@ -1212,10 +1252,16 @@ function reinforcePetWindowAfterResume(reason = 'resume', scheduleDelayed = true
     petWindow.setAlwaysOnTop(true, 'screen-saver');
   }
   if (!dragTimer) {
-    // 切换一次穿透状态以重挂 Windows WH_MOUSE_LL 转发钩子，防止全屏/休眠/热切换后静默失灵
-    petWindow.setIgnoreMouseEvents(false);
-    petWindow.setIgnoreMouseEvents(true, { forward: true });
-    lastMouseIgnore = true;
+    const hit = isCursorOverInteractiveArea(screen.getCursorScreenPoint(), petWindow.getBounds());
+    if (hit.shouldCapture) {
+      petWindow.setIgnoreMouseEvents(false);
+      lastMouseIgnore = false;
+    } else {
+      // 切换一次穿透状态以重挂 Windows WH_MOUSE_LL 转发钩子，防止全屏/休眠/热切换后静默失灵
+      petWindow.setIgnoreMouseEvents(false);
+      petWindow.setIgnoreMouseEvents(true, { forward: true });
+      lastMouseIgnore = true;
+    }
     petWindow.webContents.send('window:reset-interaction');
   }
   if (scheduleDelayed) {
@@ -1234,43 +1280,35 @@ function startCursorGuard() {
     try {
       const cur = screen.getCursorScreenPoint();
       const bounds = petWindow.getBounds();
-      const inWindow =
-        cur.x >= bounds.x &&
-        cur.x <= bounds.x + bounds.width &&
-        cur.y >= bounds.y &&
-        cur.y <= bounds.y + bounds.height;
+      const hit = isCursorOverInteractiveArea(cur, bounds);
       const now = Date.now();
-      if (!inWindow) {
-        if (!lastMouseIgnore && now - lastRendererMouseIpcAt > 400) {
-          petWindow.setIgnoreMouseEvents(true, { forward: true });
-          lastMouseIgnore = true;
+      if (hit.shouldCapture) {
+        if (lastMouseIgnore) {
+          petWindow.setIgnoreMouseEvents(false);
+          lastMouseIgnore = false;
+          if (now - lastRendererMouseIpcAt > 250 && now - lastCursorGuardLogAt > 10000) {
+            lastCursorGuardLogAt = now;
+            logger?.warn('WINDOW', '主进程光标命中驱动：解除鼠标穿透', {
+              rx: hit.rx,
+              ry: hit.ry,
+              charRect: hit.charRect,
+              hasOpenPanel: latestHasOpenPanel,
+              uiCount: latestUiRects.length,
+            });
+          }
         }
-        return;
-      }
-      const rx = cur.x - bounds.x;
-      const ry = cur.y - bounds.y;
-      const cr = normalizeCharRect(lastKnownCharRect, bounds);
-      const pad = 16;
-      const inChar =
-        rx >= cr.x - pad &&
-        rx <= cr.x + cr.width + pad &&
-        ry >= cr.y - pad &&
-        ry <= cr.y + cr.height + pad;
-      if (inChar && lastMouseIgnore && now - lastRendererMouseIpcAt > 250) {
-        petWindow.setIgnoreMouseEvents(false);
-        lastMouseIgnore = false;
-        if (now - lastCursorGuardLogAt > 10000) {
-          lastCursorGuardLogAt = now;
-          logger?.warn('WINDOW', '光标命中兜底触发：强制解除鼠标穿透', { rx, ry, charRect: cr });
-        }
+      } else if (!lastMouseIgnore && now - lastRendererMouseIpcAt > 220) {
+        petWindow.setIgnoreMouseEvents(true, { forward: true });
+        lastMouseIgnore = true;
       }
     } catch {}
-  }, 120);
+  }, 60);
 }
 
 /**
- * 无 DWM 销毁式隐藏/显示：通过 setOpacity + 锁定穿透 + 暂停渲染循环实现，
- * 彻底避免 Windows 下 SW_HIDE -> SW_SHOWNOACTIVATE 重建透明窗口引发的顶部系统框与屏外黑块。
+ * 无 DWM 销毁式隐藏/显示：通过渲染层隐身 + 清空画布 + 暂停渲染循环 + 锁定穿透实现，
+ * 既避免 Windows 下 SW_HIDE -> SW_SHOWNOACTIVATE 重建透明窗口引发的顶部系统框与屏外黑块，
+ * 也避免 setOpacity(0) 污染 Win32 WS_EX_LAYERED 样式导致恢复后鼠标穿透失灵。
  */
 function syncEffectivePetVisibility(reason = 'manual') {
   if (!petWindow || petWindow.isDestroyed()) return;
@@ -1283,7 +1321,6 @@ function syncEffectivePetVisibility(reason = 'manual') {
     resumeReinforceTimer = null;
     stopWindowDrag(false);
     petWindow.setAlwaysOnTop(false);
-    petWindow.setOpacity(0);
     petWindow.setIgnoreMouseEvents(true);
     lastMouseIgnore = true;
     petWindow.webContents.send('window:reset-interaction');
@@ -1293,7 +1330,6 @@ function syncEffectivePetVisibility(reason = 'manual') {
     const safeBounds = clampPetBoundsToDisplays(curBounds);
     const shouldStayOnTop = store?.load()?.window?.alwaysOnTop !== false;
     petWindow.setBounds(safeBounds);
-    petWindow.setOpacity(1);
     if (!petWindow.isVisible()) petWindow.showInactive();
     reinforcePetWindowAfterResume(reason, true);
     petWindow.webContents.send('pet:visibility-change', { visible: true, reason });
@@ -1521,9 +1557,23 @@ function setupIpc() {
     else petWindow.setIgnoreMouseEvents(false);
   });
 
-  ipcMain.on('window:char-rect', (_e, rect) => {
+  ipcMain.on('window:char-rect', (_e, payload) => {
+    if (!payload || typeof payload !== 'object') return;
+    if (typeof payload.x === 'number' && typeof payload.y === 'number' && payload.width > 10 && payload.height > 10) {
+      lastKnownCharRect = payload;
+      return;
+    }
+    const rect = payload.charRect;
     if (rect && typeof rect.x === 'number' && typeof rect.y === 'number' && rect.width > 10 && rect.height > 10) {
       lastKnownCharRect = rect;
+    }
+    if (Array.isArray(payload.uiRects)) {
+      latestUiRects = payload.uiRects.filter(
+        (r) => r && typeof r.x === 'number' && typeof r.y === 'number' && r.width > 0 && r.height > 0
+      );
+    }
+    if (typeof payload.hasOpenPanel === 'boolean') {
+      latestHasOpenPanel = payload.hasOpenPanel;
     }
   });
 
