@@ -1,13 +1,13 @@
 /**
  * gameService.js - DesktopAzur 轻游戏养成核心引擎
  * - 舰娘亲密度 (0~100, 誓约后上限 200) & 心情 (0~150)
- * - 全港区共享后宅存粮槽（上限 40,000，消耗 40/分钟 = 2,400/小时，即原版单人消化时长减半）
+ * - 全港区共享后宅存粮槽（上限 40,000，消耗 20/分钟 = 1,200/小时，对齐原版单人消化原速）
  * - 6 种原版食物库存与叠加加成（同类最高叠至 24 小时，不同类加算）
  * - 单一货币「物资」& 每日/每周任务（无长期里程碑）
  */
 
 const DORM_SUPPLY_MAX = 40000;
-const DORM_CONSUME_PER_MIN = 40; // 2,400 / 小时 (原版 1 人 1,200/小时 的两倍速 -> 时长减半)
+const DORM_CONSUME_PER_MIN = 20; // 1,200 / 小时 (对齐原版 1 人 1,200/小时 原速)
 const BUFF_MAX_MS = 24 * 3600 * 1000;
 const MOOD_MAX = 150;
 
@@ -17,7 +17,7 @@ const FOOD_CATALOG = [
     name: '酸素可乐',
     rarity: 'N',
     supply: 1000,
-    durationText: '25分钟',
+    durationText: '50分钟',
     price: 100,
     buffPct: 0,
     buffHours: 0,
@@ -31,7 +31,7 @@ const FOOD_CATALOG = [
     name: '秘制冷却水',
     rarity: 'N',
     supply: 2000,
-    durationText: '50分钟',
+    durationText: '1小时40分',
     price: 200,
     buffPct: 0,
     buffHours: 0,
@@ -45,7 +45,7 @@ const FOOD_CATALOG = [
     name: '鱼雷天妇罗',
     rarity: 'R',
     supply: 3000,
-    durationText: '1小时15分',
+    durationText: '2小时30分',
     price: 300,
     buffPct: 0,
     buffHours: 0,
@@ -59,7 +59,7 @@ const FOOD_CATALOG = [
     name: '海军咖喱',
     rarity: 'R',
     supply: 5000,
-    durationText: '2小时5分',
+    durationText: '4小时10分',
     price: 500,
     buffPct: 5,
     buffHours: 3,
@@ -73,7 +73,7 @@ const FOOD_CATALOG = [
     name: '皇家料理',
     rarity: 'SR',
     supply: 10000,
-    durationText: '4小时10分',
+    durationText: '8小时20分',
     price: 1000,
     buffPct: 10,
     buffHours: 3,
@@ -87,7 +87,7 @@ const FOOD_CATALOG = [
     name: '满汉全席',
     rarity: 'SSR',
     supply: 20000,
-    durationText: '8小时20分',
+    durationText: '16小时40分',
     price: 2000,
     buffPct: 20,
     buffHours: 6,

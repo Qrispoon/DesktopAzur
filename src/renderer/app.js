@@ -18,6 +18,8 @@ const state = {
   lastScreenY: 0,
   lastClientX: 0,
   lastClientY: 0,
+  hoverClientX: 0,
+  hoverClientY: 0,
   bubbleTimer: null,
   bubbleToken: 0,
   currentAudio: null,
@@ -351,7 +353,11 @@ function resetInteractionState() {
   state.dragMode = 'window';
   state.ignoreMouse = null;
   els.canvasMount.classList.remove('dragging');
+  const hadContextMenu = !els.contextMenu.classList.contains('hidden');
   els.contextMenu.classList.add('hidden');
+  if (hadContextMenu) {
+    syncCharRectToMain(true);
+  }
 }
 
 function positionFocusPill() {
@@ -1584,6 +1590,8 @@ window.addEventListener('blur', resetInteractionState);
 window.desktopAzur.onResetInteraction?.(resetInteractionState);
 
 window.addEventListener('mousemove', (e) => {
+  state.hoverClientX = e.clientX;
+  state.hoverClientY = e.clientY;
   renderer.onPointerMove(e.clientX, e.clientY);
 
   if (state.dragging) {
@@ -1651,7 +1659,10 @@ window.addEventListener('mousedown', (e) => {
   if (e.target.closest?.('.ui-interactive')) return;
   if (!renderer.hitTest(e.clientX, e.clientY)) return;
   setMouseIgnore(false, true);
-  els.contextMenu.classList.add('hidden');
+  if (!els.contextMenu.classList.contains('hidden')) {
+    els.contextMenu.classList.add('hidden');
+    syncCharRectToMain(true);
+  }
 
   state.dragging = true;
   state.nativeDragging = false;
@@ -1846,7 +1857,8 @@ els.contextMenu.addEventListener('mouseleave', () => {
       els.menuFeedWrap?.classList.remove('open');
       els.menuDevToolsWrap?.classList.remove('open');
       els.menuFocusWrap?.classList.remove('open');
-      setMouseIgnore(true, true);
+      syncCharRectToMain(true);
+      updateHitAndHover(state.hoverClientX, state.hoverClientY);
     }
   }, 600);
 });

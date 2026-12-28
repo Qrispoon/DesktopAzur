@@ -492,13 +492,20 @@ function clampPetBoundsAboveTaskbar(bounds, rawCharRect = null) {
 function applySnapToWindow(cand, winBounds) {
   if (!petWindow || petWindow.isDestroyed() || !cand?.win) return false;
   const { win, mode = 'top-edge', work = null } = cand;
-  const cr = normalizeCharRect(cand.charRect, winBounds);
+  const canonical = getCanonicalPetSize(winBounds);
+  const stableBounds = {
+    x: winBounds.x,
+    y: winBounds.y,
+    width: canonical.width,
+    height: canonical.height,
+  };
+  const cr = normalizeCharRect(cand.charRect, stableBounds);
   const charCenterOffsetX = cr.x + cr.width / 2;
   const charTopOffsetY = cr.y;
   const charFootOffsetY = cr.y + cr.height;
   const minX = Math.round(win.x + 16 - charCenterOffsetX);
   const maxX = Math.round(win.x + win.width - 16 - charCenterOffsetX);
-  const targetX = maxX >= minX ? Math.max(minX, Math.min(winBounds.x, maxX)) : Math.round(win.x + win.width / 2 - charCenterOffsetX);
+  const targetX = maxX >= minX ? Math.max(minX, Math.min(stableBounds.x, maxX)) : Math.round(win.x + win.width / 2 - charCenterOffsetX);
   const targetY =
     mode === 'top-inner'
       ? Math.round((work?.y ?? 0) + 8 - charTopOffsetY)
@@ -508,8 +515,8 @@ function applySnapToWindow(cand, winBounds) {
     {
       x: targetX,
       y: targetY,
-      width: winBounds.width,
-      height: winBounds.height,
+      width: stableBounds.width,
+      height: stableBounds.height,
     },
     cr
   );
@@ -554,7 +561,9 @@ function clearDockedTarget(animateFall = false) {
 
   if (animateFall && petWindow && !petWindow.isDestroyed()) {
     clearInterval(dropFallTimer);
-    const startBounds = petWindow.getBounds();
+    const rawBounds = petWindow.getBounds();
+    const canonical = getCanonicalPetSize(rawBounds);
+    const startBounds = { x: rawBounds.x, y: rawBounds.y, width: canonical.width, height: canonical.height };
     const disp = screen.getDisplayMatching(startBounds);
     const work = disp.workArea;
     const destY = Math.round(work.y + work.height - startBounds.height);
@@ -689,6 +698,7 @@ function handleDesktopSample(raw) {
       dockedTarget.mode = 'top-edge';
     }
     const curBounds = petWindow.getBounds();
+    const canonical = getCanonicalPetSize(curBounds);
     const minX = Math.round(targetWin.x + 16 - dockedTarget.charCenterOffsetX);
     const maxX = Math.round(targetWin.x + targetWin.width - 16 - dockedTarget.charCenterOffsetX);
     const rawX = Math.round(targetWin.x + dockedTarget.offsetFromWinLeft);
@@ -702,8 +712,8 @@ function handleDesktopSample(raw) {
         {
           x: nextX,
           y: nextY,
-          width: curBounds.width,
-          height: curBounds.height,
+          width: canonical.width,
+          height: canonical.height,
         },
         dockedTarget.charRect || null
       );
@@ -735,6 +745,12 @@ function computePetWindowBoundsForScale(scale, curBounds = null, display = null)
   const nx = oldX - Math.round((targetW - oldW) / 2);
   const ny = oldY - (targetH - oldH);
   return clampPetBoundsToDisplays({ x: nx, y: ny, width: targetW, height: targetH });
+}
+
+function getCanonicalPetSize(refBounds = null) {
+  const scale = clampScale(store?.load()?.window?.scale || 1);
+  const b = computePetWindowBoundsForScale(scale, refBounds);
+  return { width: b.width, height: b.height };
 }
 
 function applyPetWindowScale(scale) {
@@ -1046,7 +1062,8 @@ function createPetWindow() {
     transparent: true,
     frame: false,
     thickFrame: false,
-    focusable: false,
+    focusable: true,
+    show: false,
     resizable: false,
     minimizable: false,
     maximizable: false,
@@ -1071,6 +1088,11 @@ function createPetWindow() {
     petWindow.setAlwaysOnTop(true, 'screen-saver');
   }
   petWindow.setIgnoreMouseEvents(true, { forward: true });
+  petWindow.once('ready-to-show', () => {
+    if (petWindow && !petWindow.isDestroyed() && !isPetHidden) {
+      petWindow.showInactive();
+    }
+  });
   petWindow.webContents.on('did-finish-load', () => {
     petWindow?.webContents.setZoomFactor(1);
     petWindow?.webContents.setVisualZoomLevelLimits(1, 1).catch(() => {});
@@ -1262,7 +1284,9 @@ function reinforcePetWindowAfterResume(reason = 'resume', scheduleDelayed = true
       petWindow.setIgnoreMouseEvents(true, { forward: true });
       lastMouseIgnore = true;
     }
-    petWindow.webContents.send('window:reset-interaction');
+    if (scheduleDelayed) {
+      petWindow.webContents.send('window:reset-interaction');
+    }
   }
   if (scheduleDelayed) {
     clearTimeout(resumeReinforceTimer);
@@ -1320,6 +1344,9 @@ function syncEffectivePetVisibility(reason = 'manual') {
     clearTimeout(resumeReinforceTimer);
     resumeReinforceTimer = null;
     stopWindowDrag(false);
+    if (petWindow.isFocused()) {
+      petWindow.blur();
+    }
     petWindow.setAlwaysOnTop(false);
     petWindow.setIgnoreMouseEvents(true);
     lastMouseIgnore = true;
@@ -1327,9 +1354,22 @@ function syncEffectivePetVisibility(reason = 'manual') {
     petWindow.webContents.send('pet:visibility-change', { visible: false, reason });
     logger?.info('WINDOW', `隐藏桌宠窗口 (${reason})`, { bounds: curBounds });
   } else {
-    const safeBounds = clampPetBoundsToDisplays(curBounds);
+    const canonical = getCanonicalPetSize(curBounds);
+    const safeBounds = clampPetBoundsToDisplays({
+      x: curBounds.x,
+      y: curBounds.y,
+      width: canonical.width,
+      height: canonical.height,
+    });
     const shouldStayOnTop = store?.load()?.window?.alwaysOnTop !== false;
-    petWindow.setBounds(safeBounds);
+    if (
+      safeBounds.x !== curBounds.x ||
+      safeBounds.y !== curBounds.y ||
+      safeBounds.width !== curBounds.width ||
+      safeBounds.height !== curBounds.height
+    ) {
+      petWindow.setBounds(safeBounds);
+    }
     if (!petWindow.isVisible()) petWindow.showInactive();
     reinforcePetWindowAfterResume(reason, true);
     petWindow.webContents.send('pet:visibility-change', { visible: true, reason });
@@ -1579,9 +1619,9 @@ function setupIpc() {
 
   ipcMain.on('window:set-focusable', (_e, focusable) => {
     if (!petWindow || petWindow.isDestroyed()) return;
-    const next = !!focusable && !isPetHidden;
-    petWindow.setFocusable(next);
-    if (next) {
+    // 保持窗口始终 focusable: true，避免切回 WS_EX_NOACTIVATE 后 Win32 返回 MA_NOACTIVATEANDEAT 吞掉 mousedown
+    const shouldFocus = !!focusable && !isPetHidden;
+    if (shouldFocus) {
       petWindow.focus();
     }
   });
@@ -1589,13 +1629,19 @@ function setupIpc() {
   ipcMain.on('window:move-by', (_e, dx, dy) => {
     if (!petWindow || isWindowLocked) return;
     const b = petWindow.getBounds();
+    const canonical = getCanonicalPetSize(b);
     const clamped = clampPetBoundsAboveTaskbar({
       x: Math.round(b.x + dx),
       y: Math.round(b.y + dy),
-      width: b.width,
-      height: b.height,
+      width: canonical.width,
+      height: canonical.height,
     });
-    petWindow.setPosition(clamped.x, clamped.y);
+    petWindow.setBounds({
+      x: clamped.x,
+      y: clamped.y,
+      width: canonical.width,
+      height: canonical.height,
+    });
   });
 
   ipcMain.on('window:drag-start', (_e, charRect) => {
@@ -1609,7 +1655,14 @@ function setupIpc() {
       lastKnownCharRect = charRect;
     }
     dragStartCursor = screen.getCursorScreenPoint();
-    dragStartBounds = petWindow.getBounds();
+    const rawBounds = petWindow.getBounds();
+    const canonical = getCanonicalPetSize(rawBounds);
+    dragStartBounds = {
+      x: rawBounds.x,
+      y: rawBounds.y,
+      width: canonical.width,
+      height: canonical.height,
+    };
     desktopSensor?.setFastMode(true);
     desktopSensor?.pollNow(false);
     dragTimer = setInterval(() => {
@@ -1629,7 +1682,12 @@ function setupIpc() {
         },
         dragCharRect
       );
-      petWindow.setBounds(nextBounds);
+      petWindow.setBounds({
+        x: nextBounds.x,
+        y: nextBounds.y,
+        width: dragStartBounds.width,
+        height: dragStartBounds.height,
+      });
       const cand = findDockCandidate(nextBounds, dragCharRect);
       sendSnapPreview(!!cand, cand?.win?.title || cand?.win?.proc || '');
     }, getDisplayFrameIntervalMs(dragStartBounds));
