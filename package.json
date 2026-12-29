@@ -2,6 +2,7 @@
   "name": "desktop-azur",
   "version": "0.3.0",
   "description": "碧蓝航线桌面伙伴 MVP（支持透明穿透、本地静态立绘/多表情差分拖拽导入、摸头互动、定时提醒与 AI 陪聊）",
+  "license": "GPL-3.0",
   "main": "src/main.js",
   "scripts": {
     "start": "electron .",
